@@ -71,6 +71,7 @@ output. Covers finite transition tables, fixed-width decoding, and Boolean logic
 * `TMC.Atoms.pow2B_polyTime`: `2 ^ |x|`. `TMC.Atoms.sndB`, `toEB` (Bool form `pairs x ++ false :: i`).
 * `TMC.Atoms.idxOf`: any address machine `addr` on the Bool form gives the `encodePair` machine
   `(x, i) ↦ padTo i (Nat.bits (addr (x, i)))`, which is exactly the shape of `idx` in the tableau rows.
+* `TMC.Split.dropB a`, `takeB a`: split `(x, reads ++ i)` into the reads and `(x, i)` (input of `chk`).
 * `TMC.Atoms.idxDemo`: `(x, i) ↦ padTo i (Nat.bits (2 ^ |x| + P (0, |x|, ν i)))` end to end.
 
 A worked plan for the succinct-tableau row built on this toolkit: `tmc-bundle/PLAN_succinct_tableau.md`.
