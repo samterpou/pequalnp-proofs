@@ -97,3 +97,21 @@ composable lemma style: hypotheses only on the stacks read, result as `Function.
 
 `tmc-bundle/TMCBundle.lean` is all of the above in one file importing only `Mathlib` and
 `PEqualNP.Defs.Base` (about 7600 lines including the Library pairing machines it uses, about 40 s to check). Copy what you need into a hand-in.
+
+## Row 4c13797fdedc (succinct 3-SAT tableau, piece 2): PROVED
+
+`TMC.SuccMain.main` proves the row's exact statement (axioms: propext, Classical.choice, Quot.sound).
+The standalone file `tmc-bundle/TMCBundle.lean` (imports only Mathlib and PEqualNP.Defs.Base) contains it;
+to hand in, paste the bundle above the task frame and close the frame theorem with `TMC.SuccMain.main`.
+
+Construction (files `Succ.lean`, `SuccM.lean`, `SuccMain.lean`):
+* layout: witness cells `[0, 2^n)`, then one block of `B = (q+2) + k(g+3)` bits per step `t`
+  (state in `q+2` bits, each write in `g+3` bits, least significant first); `c₀ = 2c + B + 1`, `a = 2(q+2) + 2k(g+3) + 1`.
+* `idx l (x, i) = padTo i (Nat.bits (addr l |x| ν(i)))`: reads `st(t)`, `st(t+1)`, `wr(j,t)`, `wr(j, Q(j,n,t)-1)`
+  and the witness cell `P(0,n,t) - n`; addresses built from `pow2`, `ν i`, `|x|`, `P`, `Q` with the calculator.
+* `chk` = a finite Boolean function (`BoolKit.boolOf`) of the `a` read bits and the tests
+  `T < t`, `t = T`, `t = 0`, `Q(j,n,t) = 0`, `P < n`, `P < n + 2^n`, and the input bit `x[P]` (`Lookup`).
+* (→) `fwd`: the run's tableau `cell` is accepted at every index; (←) `bwd`: decode `st`, `wr`, `w` from any accepted
+  tableau and read off the run equations.
+* New general pieces: `NumKit` (sum/product/difference/compare of number-valued machines), `Fst.fstB`,
+  `SuccM.readE`, `SuccM.core_congr`.
