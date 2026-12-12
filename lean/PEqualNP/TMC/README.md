@@ -20,7 +20,8 @@ Plain binary operations, input `encodeNat a ++ encodeNat b`:
 
 **Stack calculator** (each acts on the top of `encodeNat a ++ encodeNat b ++ rest` and passes `rest` through):
 `TMC.Calc.addR_polyTime`, `TMC.Calc.subR_polyTime`, `TMC.Mul.mulR_polyTime`,
-`TMC.Stack.dupR_polyTime`, `swapR_polyTime`, `dropR_polyTime`, `pushR_polyTime k`.
+`TMC.Stack.dupR_polyTime`, `swapR_polyTime`, `dropR_polyTime`, `pushR_polyTime k`,
+`rotR_polyTime` (`(a,b,c,r) ↦ (b,c,a,r)`), `overR_polyTime` (`(a,b,r) ↦ (b,a,b,r)`).
 
 Chain them with `TMC.Pipeline.comp` (wraps `PEqualNP.Library.Machines.comp_polyTime`) and
 `TMC.Pipeline.retype` (same machine, new typed view). Example, `(a, b) ↦ a² + b`:
@@ -29,6 +30,20 @@ Chain them with `TMC.Pipeline.comp` (wraps `PEqualNP.Library.Machines.comp_polyT
 theorem demo2 : ComputableInPolyTime E3 E2 (fun p => (p.1 * p.1 + p.2.1, p.2.2)) :=
   comp (comp dup3 mul4) TMC.Calc.addR_polyTime
 ```
+
+## Encoding bridges (`Bridge.lean`, `Conv.lean`)
+
+* `TMC.Bridge.bitsOut_polyTime : ComputableInPolyTime encodeNat Nat.bits id`
+* `TMC.Bridge.bitsIn_polyTime  : ComputableInPolyTime Nat.bits encodeNat id`
+* `TMC.Bridge.eIn_polyTime`: `true^a false true^b false (Nat.bits c)` ↦ `encodeNat a ++ encodeNat b ++ encodeNat c`
+  (unary counting by in-place binary increment).
+* `TMC.Bridge.ofCalc`: any calculator program for `f (a, b, c)` gives
+  `ComputableInPolyTime (fun p => List.replicate p.1 true ++ false :: List.replicate p.2.1 true ++ false :: Nat.bits p.2.2) Nat.bits f`,
+  the exact input/output format of the head-position functions `P`, `Q` in the succinct-tableau rows.
+  Example `TMC.Bridge.demoE`: `(n, j, t) ↦ n * t + j` is five lines.
+* Generic loop lemmas in `Conv.lean` (any number of stacks): raw bits ↔ pairs, in-place increment, unary counting.
+
+`tmc-bundle/genmove.py` generates program + proof for straight-line stack shuffles (how `rot`/`over` were made).
 
 ## Generic transducer frameworks (prove a new operation in a few lines)
 
@@ -47,4 +62,4 @@ composable lemma style: hypotheses only on the stacks read, result as `Function.
 ## Standalone
 
 `tmc-bundle/TMCBundle.lean` is all of the above in one file importing only `Mathlib` and
-`PEqualNP.Defs.Base` (about 4150 lines, about 35 s to check). Copy what you need into a hand-in.
+`PEqualNP.Defs.Base` (about 5200 lines, about 40 s to check). Copy what you need into a hand-in.
