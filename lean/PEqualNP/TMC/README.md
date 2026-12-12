@@ -64,6 +64,15 @@ and `fan2` (fan-out then a two-argument machine). Built on the Library's typed `
 with false)` is polynomial-time (a depth-`K` decision-tree block); `tableB_polyTime` with `encodeBool`
 output. Covers finite transition tables, fixed-width decoding, and Boolean logic on fixed-width inputs.
 
+## Index machines (`Index.lean`, `Atoms.lean`)
+
+* `TMC.Index.headOf hP j : (x, i) ↦ Nat.bits (P (j, |x|, ν i))` on `encodePair`, for any head machine `P`.
+* `TMC.Atoms.fanC`: fan-out with concatenated outputs (builds calculator stacks from separate machines).
+* `TMC.Atoms.pow2B_polyTime`: `2 ^ |x|`. `TMC.Atoms.sndB`, `toEB` (Bool form `pairs x ++ false :: i`).
+* `TMC.Atoms.idxOf`: any address machine `addr` on the Bool form gives the `encodePair` machine
+  `(x, i) ↦ padTo i (Nat.bits (addr (x, i)))`, which is exactly the shape of `idx` in the tableau rows.
+* `TMC.Atoms.idxDemo`: `(x, i) ↦ padTo i (Nat.bits (2 ^ |x| + P (0, |x|, ν i)))` end to end.
+
 A worked plan for the succinct-tableau row built on this toolkit: `tmc-bundle/PLAN_succinct_tableau.md`.
 
 ## Generic transducer frameworks (prove a new operation in a few lines)
