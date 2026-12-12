@@ -17,3 +17,4 @@ import PEqualNP.TMC.Signed
 import PEqualNP.TMC.VecI
 import PEqualNP.TMC.Widen
 import PEqualNP.TMC.Impl
+import PEqualNP.TMC.MoveNat
