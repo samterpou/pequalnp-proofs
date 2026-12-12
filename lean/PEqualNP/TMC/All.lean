@@ -3,3 +3,4 @@ import PEqualNP.TMC.Fan
 import PEqualNP.TMC.Table
 import PEqualNP.TMC.Atoms
 import PEqualNP.TMC.Split
+import PEqualNP.TMC.Lookup
