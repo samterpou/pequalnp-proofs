@@ -1,0 +1,4149 @@
+import Mathlib
+import PEqualNP.Defs.Base
+
+-- ==== PEqualNP.TMC.Core
+section
+
+/-!
+# TMC core: structured programs compiled to Mathlib TM2 machines, with exact step counts
+
+A `Blk` is a straight-line (branching, loop-free) block of stack operations; one TM2 step
+executes a whole block. A `Prog` composes blocks with `seq`, `ite` and `whil`. `Run p s s' t`
+is the big-step semantics with cost `t` = number of TM2 steps. `code p` compiles `p` to TM2
+statements over the finite label type `Lbl p`, and `run_code` shows the compiled machine goes
+from the entry label to the continuation label in exactly `t` steps.
+-/
+
+namespace TMC
+open Turing
+
+variable {K : Type} [DecidableEq K] {Γ : K → Type} {σ : Type}
+
+/-- Stacks. -/
+abbrev Stk (Γ : K → Type) := ∀ k, List (Γ k)
+
+/-- A loop-free block of stack operations. -/
+inductive Blk (Γ : K → Type) (σ : Type) : Type
+  | push (k : K) (f : σ → Γ k) (b : Blk Γ σ)
+  | peek (k : K) (f : σ → Option (Γ k) → σ) (b : Blk Γ σ)
+  | pop (k : K) (f : σ → Option (Γ k) → σ) (b : Blk Γ σ)
+  | load (f : σ → σ) (b : Blk Γ σ)
+  | branch (c : σ → Bool) (b₁ b₂ : Blk Γ σ)
+  | done
+
+namespace Blk
+
+/-- Semantics of a block. -/
+def run : Blk Γ σ → σ × Stk Γ → σ × Stk Γ
+  | push k f b, (v, S) => run b (v, Function.update S k (f v :: S k))
+  | peek k f b, (v, S) => run b (f v (S k).head?, S)
+  | pop k f b, (v, S) => run b (f v (S k).head?, Function.update S k (S k).tail)
+  | load f b, (v, S) => run b (f v, S)
+  | branch c b₁ b₂, (v, S) => cond (c v) (run b₁ (v, S)) (run b₂ (v, S))
+  | done, s => s
+
+/-- A block as a TM2 statement that jumps to `g` (a function of the final state) at the end. -/
+def toStmt {Λ : Type} : Blk Γ σ → (σ → Λ) → TM2.Stmt Γ Λ σ
+  | push k f b, g => .push k f (toStmt b g)
+  | peek k f b, g => .peek k f (toStmt b g)
+  | pop k f b, g => .pop k f (toStmt b g)
+  | load f b, g => .load f (toStmt b g)
+  | branch c b₁ b₂, g => .branch c (toStmt b₁ g) (toStmt b₂ g)
+  | done, g => .goto g
+
+theorem stepAux_toStmt {Λ : Type} (b : Blk Γ σ) (g : σ → Λ) (v : σ) (S : Stk Γ) :
+    TM2.stepAux (toStmt b g) v S =
+      ⟨some (g (b.run (v, S)).1), (b.run (v, S)).1, (b.run (v, S)).2⟩ := by
+  induction b generalizing v S with
+  | push k f b ih => simp [toStmt, run, TM2.stepAux, ih]
+  | peek k f b ih => simp [toStmt, run, TM2.stepAux, ih]
+  | pop k f b ih => simp [toStmt, run, TM2.stepAux, ih]
+  | load f b ih => simp [toStmt, run, TM2.stepAux, ih]
+  | branch c b₁ b₂ ih₁ ih₂ =>
+    cases h : c v <;> simp [toStmt, run, TM2.stepAux, h, ih₁, ih₂]
+  | done => simp [toStmt, run, TM2.stepAux]
+
+end Blk
+
+/-- Structured programs. -/
+inductive Prog (Γ : K → Type) (σ : Type) : Type
+  | blk (b : Blk Γ σ)
+  | seq (p q : Prog Γ σ)
+  | ite (c : σ → Bool) (p q : Prog Γ σ)
+  | whil (c : σ → Bool) (p : Prog Γ σ)
+
+namespace Prog
+
+/-- Big-step semantics with the exact number of TM2 steps. -/
+inductive Run : Prog Γ σ → σ × Stk Γ → σ × Stk Γ → ℕ → Prop
+  | blk (b : Blk Γ σ) (s) : Run (blk b) s (b.run s) 1
+  | seq {p q s s₁ s₂ t₁ t₂} : Run p s s₁ t₁ → Run q s₁ s₂ t₂ → Run (seq p q) s s₂ (t₁ + t₂)
+  | ite_t {c p q s s' t} : c s.1 = true → Run p s s' t → Run (ite c p q) s s' (t + 1)
+  | ite_f {c p q s s' t} : c s.1 = false → Run q s s' t → Run (ite c p q) s s' (t + 1)
+  | whil_t {c p s s₁ s₂ t₁ t₂} : c s.1 = true → Run p s s₁ t₁ → Run (whil c p) s₁ s₂ t₂ →
+      Run (whil c p) s s₂ (t₁ + t₂ + 1)
+  | whil_f {c p s} : c s.1 = false → Run (whil c p) s s 1
+
+/-- The label type of the compiled program. -/
+def Lbl : Prog Γ σ → Type
+  | blk _ => Unit
+  | seq p q => Lbl p ⊕ Lbl q
+  | ite _ p q => Unit ⊕ (Lbl p ⊕ Lbl q)
+  | whil _ p => Unit ⊕ Lbl p
+
+instance instFintypeLbl : ∀ p : Prog Γ σ, Fintype (Lbl p)
+  | blk _ => inferInstanceAs (Fintype Unit)
+  | seq p q => @instFintypeSum _ _ (instFintypeLbl p) (instFintypeLbl q)
+  | ite _ p q => @instFintypeSum _ _ _ (@instFintypeSum _ _ (instFintypeLbl p) (instFintypeLbl q))
+  | whil _ p => @instFintypeSum _ _ _ (instFintypeLbl p)
+
+/-- The entry label. -/
+def entry : (p : Prog Γ σ) → Lbl p
+  | blk _ => ()
+  | seq p _ => Sum.inl (entry p)
+  | ite _ _ _ => Sum.inl ()
+  | whil _ _ => Sum.inl ()
+
+/-- Compiled code: labels of `p` are placed into `Λ` by `emb`; `k` is the continuation. -/
+def code {Λ : Type} : (p : Prog Γ σ) → (Lbl p → Λ) → Λ → Lbl p → TM2.Stmt Γ Λ σ
+  | blk b, _, k, _ => b.toStmt (fun _ => k)
+  | seq p q, emb, k, Sum.inl x => code p (emb ∘ Sum.inl) (emb (Sum.inr (entry q))) x
+  | seq _ q, emb, k, Sum.inr y => code q (emb ∘ Sum.inr) k y
+  | ite c p q, emb, _, Sum.inl _ =>
+      .branch c (.goto fun _ => emb (Sum.inr (Sum.inl (entry p))))
+        (.goto fun _ => emb (Sum.inr (Sum.inr (entry q))))
+  | ite _ p _, emb, k, Sum.inr (Sum.inl x) => code p (emb ∘ Sum.inr ∘ Sum.inl) k x
+  | ite _ _ q, emb, k, Sum.inr (Sum.inr y) => code q (emb ∘ Sum.inr ∘ Sum.inr) k y
+  | whil c p, emb, k, Sum.inl _ =>
+      .branch c (.goto fun _ => emb (Sum.inr (entry p))) (.goto fun _ => k)
+  | whil _ p, emb, _, Sum.inr x => code p (emb ∘ Sum.inr) (emb (Sum.inl ())) x
+
+/-- `n` steps of a TM2 machine from a configuration. -/
+abbrev iter {Λ : Type} (M : Λ → TM2.Stmt Γ Λ σ) (n : ℕ) (c : TM2.Cfg Γ Λ σ) :
+    Option (TM2.Cfg Γ Λ σ) :=
+  (flip Option.bind (TM2.step M))^[n] (some c)
+
+theorem iter_add {Λ : Type} (M : Λ → TM2.Stmt Γ Λ σ) (m n : ℕ) (c c' : TM2.Cfg Γ Λ σ)
+    (h : iter M m c = some c') : iter M (m + n) c = iter M n c' := by
+  simp only [iter] at *
+  rw [add_comm, Function.iterate_add_apply, h]
+
+theorem iter_one {Λ : Type} (M : Λ → TM2.Stmt Γ Λ σ) (l : Λ) (v : σ) (S : Stk Γ) :
+    iter M 1 ⟨some l, v, S⟩ = some (TM2.stepAux (M l) v S) := rfl
+
+/-- The main simulation theorem. -/
+theorem run_code {Λ : Type} (M : Λ → TM2.Stmt Γ Λ σ) :
+    ∀ {p : Prog Γ σ} {s s' : σ × Stk Γ} {t : ℕ}, Run p s s' t →
+    ∀ (emb : Lbl p → Λ) (k : Λ), (∀ x, M (emb x) = code p emb k x) →
+      iter M t ⟨some (emb (entry p)), s.1, s.2⟩ = some ⟨some k, s'.1, s'.2⟩ := by
+  intro p s s' t h
+  induction h with
+  | blk b s =>
+    intro emb k hM
+    rw [iter_one, hM]
+    simp [code, Blk.stepAux_toStmt]
+  | @seq p q s s₁ s₂ t₁ t₂ _ _ ih₁ ih₂ =>
+    intro emb k hM
+    have h1 := ih₁ (emb ∘ Sum.inl) (emb (Sum.inr (entry q))) (fun x => hM (Sum.inl x))
+    have h2 := ih₂ (emb ∘ Sum.inr) k (fun y => hM (Sum.inr y))
+    exact (iter_add M t₁ t₂ _ _ h1).trans h2
+  | @ite_t c p q s s' t hc _ ih =>
+    intro emb k hM
+    have h0 : iter M 1 ⟨some (emb (entry (ite c p q))), s.1, s.2⟩ =
+        some ⟨some (emb (Sum.inr (Sum.inl (entry p)))), s.1, s.2⟩ := by
+      rw [iter_one, hM]; simp [code, entry, TM2.stepAux, hc]
+    rw [add_comm, iter_add M 1 t _ _ h0]
+    exact ih (emb ∘ Sum.inr ∘ Sum.inl) k (fun x => hM (Sum.inr (Sum.inl x)))
+  | @ite_f c p q s s' t hc _ ih =>
+    intro emb k hM
+    have h0 : iter M 1 ⟨some (emb (entry (ite c p q))), s.1, s.2⟩ =
+        some ⟨some (emb (Sum.inr (Sum.inr (entry q)))), s.1, s.2⟩ := by
+      rw [iter_one, hM]; simp [code, entry, TM2.stepAux, hc]
+    rw [add_comm, iter_add M 1 t _ _ h0]
+    exact ih (emb ∘ Sum.inr ∘ Sum.inr) k (fun x => hM (Sum.inr (Sum.inr x)))
+  | @whil_t c p s s₁ s₂ t₁ t₂ hc _ _ ih₁ ih₂ =>
+    intro emb k hM
+    have h1 := ih₁ (emb ∘ Sum.inr) (emb (Sum.inl ())) (fun x => hM (Sum.inr x))
+    have h0 : iter M 1 ⟨some (emb (entry (whil c p))), s.1, s.2⟩ =
+        some ⟨some ((emb ∘ Sum.inr) (entry p)), s.1, s.2⟩ := by
+      rw [iter_one, hM]; simp [code, entry, TM2.stepAux, hc]; rfl
+    have h2 := ih₂ emb k hM
+    rw [show t₁ + t₂ + 1 = 1 + (t₁ + t₂) by omega, iter_add M 1 _ _ _ h0]
+    exact (iter_add M t₁ t₂ _ _ h1).trans h2
+  | @whil_f c p s hc =>
+    intro emb k hM
+    rw [iter_one, hM]; simp [code, entry, TM2.stepAux, hc]
+
+/-- Determinism of `Run`. -/
+theorem Run.det {p : Prog Γ σ} {s s₁ s₂ : σ × Stk Γ} {t₁ t₂ : ℕ}
+    (h₁ : Run p s s₁ t₁) (h₂ : Run p s s₂ t₂) : s₁ = s₂ ∧ t₁ = t₂ := by
+  induction h₁ generalizing s₂ t₂ with
+  | blk b s => cases h₂; exact ⟨rfl, rfl⟩
+  | seq _ _ ih₁ ih₂ =>
+    cases h₂ with
+    | seq ha hb =>
+      obtain ⟨rfl, rfl⟩ := ih₁ ha
+      obtain ⟨rfl, rfl⟩ := ih₂ hb
+      exact ⟨rfl, rfl⟩
+  | ite_t hc _ ih =>
+    cases h₂ with
+    | ite_t _ h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
+    | ite_f hc' _ => simp [hc] at hc'
+  | ite_f hc _ ih =>
+    cases h₂ with
+    | ite_t hc' _ => simp [hc] at hc'
+    | ite_f _ h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
+  | whil_t hc _ _ ih₁ ih₂ =>
+    cases h₂ with
+    | whil_t _ ha hb =>
+      obtain ⟨rfl, rfl⟩ := ih₁ ha
+      obtain ⟨rfl, rfl⟩ := ih₂ hb
+      exact ⟨rfl, rfl⟩
+    | whil_f hc' => simp [hc] at hc'
+  | whil_f hc =>
+    cases h₂ with
+    | whil_t hc' _ _ => simp [hc] at hc'
+    | whil_f _ => exact ⟨rfl, rfl⟩
+
+/-- While loop with explicitly given iterates `F 0, …, F n`. -/
+theorem Run.whil_iter {c : σ → Bool} {body : Prog Γ σ} :
+    ∀ (n : ℕ) (F : ℕ → σ × Stk Γ) (T : ℕ → ℕ),
+    (∀ i < n, c (F i).1 = true ∧ Run body (F i) (F (i + 1)) (T i)) → c (F n).1 = false →
+    Run (whil c body) (F 0) (F n) ((∑ i ∈ Finset.range n, (T i + 1)) + 1) := by
+  intro n
+  induction n with
+  | zero => intro F T _ hn; simpa using Run.whil_f hn
+  | succ n ih =>
+    intro F T h hn
+    have h0 := h 0 (by omega)
+    have hrest := ih (fun i => F (i + 1)) (fun i => T (i + 1))
+      (fun i hi => h (i + 1) (by omega)) hn
+    have := Run.whil_t h0.1 h0.2 hrest
+    rw [Finset.sum_range_succ']
+    convert this using 1
+    ring
+
+/-- Re-time a run. -/
+theorem Run.retime {p : Prog Γ σ} {s s' : σ × Stk Γ} {t t' : ℕ} (h : Run p s s' t) (e : t = t') :
+    Run p s s' t' := e ▸ h
+
+/-- Re-target a run. -/
+theorem Run.reto {p : Prog Γ σ} {s s' s'' : σ × Stk Γ} {t : ℕ} (h : Run p s s' t) (e : s' = s'') :
+    Run p s s'' t := e ▸ h
+
+end Prog
+end TMC
+end
+
+
+-- ==== PEqualNP.TMC.Lib
+section
+
+/-!
+# TMC library: the Bool-stack model and verified subroutines
+
+Model: stacks `Fin n`, every stack over `Bool`, machine state `Option Bool` (a one-symbol
+accumulator). Subroutines start and end with the accumulator holding anything / `none`.
+-/
+
+namespace TMC
+open Prog
+
+variable {n : ℕ}
+
+/-- Bool-stack programs with an accumulator. -/
+abbrev BP (n : ℕ) := Prog (fun _ : Fin n => Bool) (Option Bool)
+abbrev BB (n : ℕ) := Blk (fun _ : Fin n => Bool) (Option Bool)
+abbrev BS (n : ℕ) := Fin n → List Bool
+
+namespace B
+
+/-- `acc := top of a`. -/
+def peekA (a : Fin n) (b : BB n) : BB n := .peek a (fun _ o => o) b
+/-- `acc := top of a`, and drop it. -/
+def popA (a : Fin n) (b : BB n) : BB n := .pop a (fun _ o => o) b
+/-- push `acc` (as `false` when empty) on `a`. -/
+def pushA (a : Fin n) (b : BB n) : BB n := .push a (fun v => v.getD false) b
+/-- push a constant. -/
+def pushC (a : Fin n) (x : Bool) (b : BB n) : BB n := .push a (fun _ => x) b
+/-- clear the accumulator. -/
+def clr (b : BB n) : BB n := .load (fun _ => none) b
+
+end B
+
+/-- Is the accumulator full? -/
+def full : Option Bool → Bool := fun v => v.isSome
+
+/-- Move every symbol of `a` onto `b` (reversing). -/
+def move (a b : Fin n) : BP n :=
+  .seq (.blk (B.peekA a .done))
+    (.whil full (.blk (B.popA a (B.pushA b (B.peekA a .done)))))
+
+theorem move_run (a b : Fin n) (hab : a ≠ b) (v : Option Bool) (S : BS n) :
+    Run (move a b) (v, S)
+      (none, Function.update (Function.update S a []) b ((S a).reverse ++ S b))
+      (2 * (S a).length + 2) := by
+  set l := S a with hl
+  set m := S b with hm
+  let F : ℕ → Option Bool × BS n := fun i =>
+    ((l.drop i).head?, Function.update (Function.update S a (l.drop i)) b ((l.take i).reverse ++ m))
+  have hF0 : F 0 = ((S a).head?, S) := by
+    simp only [F, List.drop_zero, List.take_zero, List.reverse_nil, List.nil_append, hl, hm]
+    congr 1
+    funext k
+    by_cases hk : k = b
+    · subst hk; simp
+    · by_cases hka : k = a
+      · subst hka; simp [hk]
+      · simp [hk, hka]
+  have hFn : F l.length = (none, Function.update (Function.update S a []) b (l.reverse ++ m)) := by
+    simp [F]
+  have key := Run.whil_iter (c := full)
+    (body := .blk (B.popA a (B.pushA b (B.peekA a .done)))) l.length F (fun _ => 1)
+    (fun i hi => by
+      refine ⟨?_, ?_⟩
+      · simp [F, full, List.head?_drop, hi]
+      · have := Run.blk (B.popA a (B.pushA b (B.peekA a .done))) (F i)
+        refine Run.reto this ?_
+        simp only [F, Blk.run, B.popA, B.pushA, B.peekA]
+        have hab' : b ≠ a := Ne.symm hab
+        simp only [Function.update_self, Function.update_of_ne hab', ne_eq]
+        obtain ⟨x, hx⟩ : ∃ x, l[i]? = some x := Option.isSome_iff_exists.mp (by simp [hi])
+        have hd : l.drop i = x :: l.drop (i + 1) := by
+          rw [List.drop_eq_getElem_cons (by omega)]
+          simp [List.getElem?_eq_getElem (by omega : i < l.length)] at hx
+          rw [← hx]
+        simp only [hd, List.head?_cons, List.tail_cons, Option.getD_some]
+        refine Prod.ext ?_ ?_
+        · simp [Function.update_of_ne hab]
+        · funext k
+          rw [List.take_succ, List.getElem?_eq_getElem (by omega : i < l.length)]
+          have hx' : l[i] = x := by
+            rw [List.getElem?_eq_getElem (by omega : i < l.length)] at hx; exact Option.some.inj hx
+          by_cases hk : k = b
+          · subst hk; simp [hx', Function.update_apply, hab]
+          · by_cases hka : k = a
+            · subst hka; simp [hk]
+            · simp [hk, hka])
+    (by simp [F, full])
+  have h1 := Run.blk (B.peekA a .done : BB n) (v, S)
+  have h1' : Run (.blk (B.peekA a .done) : BP n) (v, S) (F 0) 1 := by
+    refine Run.reto h1 ?_
+    rw [hF0]; rfl
+  have := Run.seq h1' key
+  rw [hFn] at this
+  refine Run.retime this ?_
+  simp
+  ring
+
+/-- push `acc` onto every stack of `bs`. -/
+def pushAll (bs : List (Fin n)) (b : BB n) : BB n := bs.foldr (fun k acc => B.pushA k acc) b
+
+theorem run_pushAll (bs : List (Fin n)) (hbs : bs.Nodup) (b : BB n) (v : Option Bool) (S : BS n) :
+    Blk.run (pushAll bs b) (v, S) =
+      Blk.run b (v, fun k => if k ∈ bs then v.getD false :: S k else S k) := by
+  induction bs generalizing S with
+  | nil => simp [pushAll]
+  | cons c bs ih =>
+    rw [List.nodup_cons] at hbs
+    show Blk.run (B.pushA c (pushAll bs b)) (v, S) = _
+    simp only [B.pushA, Blk.run]
+    rw [ih hbs.2]
+    congr 2
+    funext k
+    by_cases hk : k = c
+    · subst hk; simp [hbs.1]
+    · by_cases hk2 : k ∈ bs <;> simp [hk, hk2, Function.update_apply]
+
+/-- Pop all of `a`, pushing each symbol onto every stack in `bs`. -/
+def moveTo (a : Fin n) (bs : List (Fin n)) : BP n :=
+  .seq (.blk (B.peekA a .done))
+    (.whil full (.blk (B.popA a (pushAll bs (B.peekA a .done)))))
+
+/-- The stacks after `moveTo a bs`. -/
+def moveToS (a : Fin n) (bs : List (Fin n)) (S : BS n) : BS n :=
+  fun k => if k = a then [] else if k ∈ bs then (S a).reverse ++ S k else S k
+
+theorem moveTo_run (a : Fin n) (bs : List (Fin n)) (ha : a ∉ bs) (hbs : bs.Nodup)
+    (v : Option Bool) (S : BS n) :
+    Run (moveTo a bs) (v, S) (none, moveToS a bs S) (2 * (S a).length + 2) := by
+  obtain ⟨l, hl⟩ : ∃ l, S a = l := ⟨_, rfl⟩
+  rw [hl]
+  let G : ℕ → BS n := fun i k =>
+    if k = a then l.drop i else if k ∈ bs then (l.take i).reverse ++ S k else S k
+  let F : ℕ → Option Bool × BS n := fun i => ((l.drop i).head?, G i)
+  have hG0 : G 0 = S := by
+    funext k; by_cases hk : k = a
+    · subst hk; simp [G, hl]
+    · by_cases hk2 : k ∈ bs <;> simp [G, hk, hk2]
+  have key := Run.whil_iter (c := full)
+    (body := .blk (B.popA a (pushAll bs (B.peekA a .done)))) l.length F (fun _ => 1)
+    (fun i hi => by
+      refine ⟨by show full ((l.drop i).head?) = true
+                 rw [List.head?_drop, List.getElem?_eq_getElem hi]; rfl, ?_⟩
+      refine Run.reto (Run.blk _ (F i)) ?_
+      have hx : l.drop i = l[i] :: l.drop (i + 1) := List.drop_eq_getElem_cons hi
+      have hGa : G i a = l[i] :: l.drop (i + 1) := by
+        show (if a = a then l.drop i else _) = _; rw [if_pos rfl, hx]
+      simp only [F, Blk.run, B.popA]
+      rw [hGa]
+      simp only [List.head?_cons, List.tail_cons]
+      rw [run_pushAll bs hbs]
+      simp only [B.peekA, Blk.run, Option.getD_some]
+      refine Prod.ext ?_ ?_
+      · simp [ha, Function.update_apply]
+      · funext k
+        simp only [G, Function.update_apply]
+        by_cases hk : k = a
+        · subst hk; simp [ha]
+        · by_cases hk2 : k ∈ bs
+          · simp only [hk, hk2, if_false, if_true, List.take_add_one, List.getElem?_eq_getElem hi,
+              Option.toList_some, List.reverse_append, List.reverse_singleton, List.singleton_append,
+              List.cons_append, List.nil_append]
+          · simp [hk, hk2])
+    (by simp [F, full])
+  have h1 : Run (.blk (B.peekA a .done) : BP n) (v, S) (F 0) 1 := by
+    refine Run.reto (Run.blk _ _) ?_
+    simp only [F, B.peekA, Blk.run, List.drop_zero, hG0, hl]
+  refine Run.retime (Run.reto (Run.seq h1 key) ?_) ?_
+  · simp only [F, G, List.drop_length, List.head?_nil, List.take_length]
+    show _ = (none, fun k => if k = a then [] else if k ∈ bs then (S a).reverse ++ S k else S k)
+    rw [hl]
+  · simp; ring
+
+theorem moveToS_apply (a : Fin n) (bs : List (Fin n)) (S : BS n) (k : Fin n) :
+    moveToS a bs S k = if k = a then [] else if k ∈ bs then (S a).reverse ++ S k else S k := rfl
+
+namespace LW
+variable {α : Type} (q : α → Bool)
+
+theorem len_le (l : List α) : (l.takeWhile q).length ≤ l.length := by
+  induction l with
+  | nil => simp
+  | cons x t ih => cases h : q x <;> simp [List.takeWhile_cons, h]; omega
+
+theorem drop_len (l : List α) : l.drop (l.takeWhile q).length = l.dropWhile q := by
+  induction l with
+  | nil => simp
+  | cons x t ih => cases h : q x <;> simp [List.takeWhile_cons, List.dropWhile_cons, h, ih]
+
+theorem take_len (l : List α) : l.take (l.takeWhile q).length = l.takeWhile q := by
+  induction l with
+  | nil => simp
+  | cons x t ih => cases h : q x <;> simp [List.takeWhile_cons, h, ih]
+
+theorem sat (l : List α) : ∀ i (hi : i < (l.takeWhile q).length),
+    ∃ hl : i < l.length, q (l[i]'hl) = true := by
+  induction l with
+  | nil => intro i hi; simp at hi
+  | cons x t ih =>
+    intro i hi
+    cases h : q x
+    · simp [List.takeWhile_cons, h] at hi
+    · simp only [List.takeWhile_cons, h, ite_true, List.length_cons] at hi
+      rcases i with _ | i
+      · exact ⟨by simp, by simpa using h⟩
+      · obtain ⟨hl, hq⟩ := ih i (by omega)
+        exact ⟨by simp; omega, by simpa using hq⟩
+
+theorem head_not (l : List α) (x : α) (h : (l.dropWhile q).head? = some x) : q x = false := by
+  induction l with
+  | nil => simp at h
+  | cons y t ih =>
+    cases hy : q y
+    · simp [List.dropWhile_cons, hy] at h; subst h; exact hy
+    · simp [List.dropWhile_cons, hy] at h; exact ih h
+
+end LW
+
+/-- Does the accumulator hold a symbol satisfying `q`? -/
+def accSat (q : Bool → Bool) : Option Bool → Bool
+  | some x => q x
+  | none => false
+
+/-- Pop from `a` while its top satisfies `q`, pushing each symbol onto every stack in `bs`. -/
+def moveWhile (a : Fin n) (q : Bool → Bool) (bs : List (Fin n)) : BP n :=
+  .seq (.blk (B.peekA a .done))
+    (.whil (accSat q) (.blk (B.popA a (pushAll bs (B.peekA a .done)))))
+
+/-- The stacks after `moveWhile a q bs`. -/
+def moveWhileS (a : Fin n) (q : Bool → Bool) (bs : List (Fin n)) (S : BS n) : BS n :=
+  fun k => if k = a then (S a).dropWhile q
+    else if k ∈ bs then ((S a).takeWhile q).reverse ++ S k else S k
+
+theorem moveWhile_run (a : Fin n) (q : Bool → Bool) (bs : List (Fin n)) (ha : a ∉ bs)
+    (hbs : bs.Nodup) (v : Option Bool) (S : BS n) :
+    Run (moveWhile a q bs) (v, S) (((S a).dropWhile q).head?, moveWhileS a q bs S)
+      (2 * ((S a).takeWhile q).length + 2) := by
+  obtain ⟨l, hl⟩ : ∃ l, S a = l := ⟨_, rfl⟩
+  rw [hl]
+  let N := (l.takeWhile q).length
+  let G : ℕ → BS n := fun i k =>
+    if k = a then l.drop i else if k ∈ bs then (l.take i).reverse ++ S k else S k
+  let F : ℕ → Option Bool × BS n := fun i => ((l.drop i).head?, G i)
+  have hG0 : G 0 = S := by
+    funext k; by_cases hk : k = a
+    · subst hk; simp [G, hl]
+    · by_cases hk2 : k ∈ bs <;> simp [G, hk, hk2]
+  have key := Run.whil_iter (c := accSat q)
+    (body := .blk (B.popA a (pushAll bs (B.peekA a .done)))) N F (fun _ => 1)
+    (fun i hi => by
+      obtain ⟨hil, hq⟩ := LW.sat q l i hi
+      have hx : l.drop i = l[i] :: l.drop (i + 1) := List.drop_eq_getElem_cons hil
+      refine ⟨?_, ?_⟩
+      · show accSat q ((l.drop i).head?) = true
+        rw [hx]; exact hq
+      refine Run.reto (Run.blk _ (F i)) ?_
+      have hGa : G i a = l[i] :: l.drop (i + 1) := by
+        show (if a = a then l.drop i else _) = _; rw [if_pos rfl, hx]
+      simp only [F, Blk.run, B.popA]
+      rw [hGa]
+      simp only [List.head?_cons, List.tail_cons]
+      rw [run_pushAll bs hbs]
+      simp only [B.peekA, Blk.run, Option.getD_some]
+      refine Prod.ext ?_ ?_
+      · simp [ha, Function.update_apply]
+      · funext k
+        simp only [G, Function.update_apply]
+        by_cases hk : k = a
+        · subst hk; simp [ha]
+        · by_cases hk2 : k ∈ bs
+          · simp only [hk, hk2, ite_false, ite_true, List.take_add_one, List.getElem?_eq_getElem hil,
+              Option.toList_some, List.reverse_append, List.reverse_singleton,
+              List.cons_append, List.nil_append]
+          · simp [hk, hk2])
+    (by
+      show accSat q ((l.drop N).head?) = false
+      rw [LW.drop_len]
+      cases h : (l.dropWhile q).head? with
+      | none => rfl
+      | some x => simpa [accSat] using LW.head_not q l x h)
+  have h1 : Run (.blk (B.peekA a .done) : BP n) (v, S) (F 0) 1 := by
+    refine Run.reto (Run.blk _ _) ?_
+    simp only [F, B.peekA, Blk.run, List.drop_zero, hG0, hl]
+  have hdrop : l.drop N = l.dropWhile q := LW.drop_len q l
+  have htk : l.take N = l.takeWhile q := LW.take_len q l
+  refine Run.retime (Run.reto (Run.seq h1 key) ?_) ?_
+  · simp only [F, G, hdrop, htk]
+    show _ = (_, fun k => if k = a then (S a).dropWhile q
+      else if k ∈ bs then ((S a).takeWhile q).reverse ++ S k else S k)
+    rw [hl]
+  · simp [N]; ring
+
+/-- push a constant onto every stack of `bs`. -/
+def pushAllC (bs : List (Fin n)) (x : Bool) (b : BB n) : BB n :=
+  bs.foldr (fun k acc => B.pushC k x acc) b
+
+theorem run_pushAllC (bs : List (Fin n)) (hbs : bs.Nodup) (x : Bool) (b : BB n) (v : Option Bool)
+    (S : BS n) :
+    Blk.run (pushAllC bs x b) (v, S) = Blk.run b (v, fun k => if k ∈ bs then x :: S k else S k) := by
+  induction bs generalizing S with
+  | nil => simp [pushAllC]
+  | cons c bs ih =>
+    rw [List.nodup_cons] at hbs
+    show Blk.run (B.pushC c x (pushAllC bs x b)) (v, S) = _
+    simp only [B.pushC, Blk.run]
+    rw [ih hbs.2]
+    congr 2
+    funext k
+    by_cases hk : k = c
+    · subst hk; simp [hbs.1]
+    · by_cases hk2 : k ∈ bs <;> simp [hk, hk2, Function.update_apply]
+
+/-- The pair encoding of a bit list (as in `encodeNat`, without the terminator). -/
+def pairs (xs : List Bool) : List Bool := xs.flatMap fun b => [true, b]
+
+@[simp] theorem pairs_nil : pairs [] = [] := rfl
+@[simp] theorem pairs_cons (b : Bool) (xs : List Bool) : pairs (b :: xs) = true :: b :: pairs xs := rfl
+theorem pairs_append (xs ys : List Bool) : pairs (xs ++ ys) = pairs xs ++ pairs ys := by
+  simp [pairs, List.flatMap_append]
+@[simp] theorem length_pairs (xs : List Bool) : (pairs xs).length = 2 * xs.length := by
+  induction xs with
+  | nil => rfl
+  | cons b xs ih => simp [ih]; ring
+
+/-- Move a pair-encoded token (pairs, then the terminator `false`) from `a`, pushing each pair
+onto the stacks `bs` (so they receive the pairs of the reversed bit list); the terminator is dropped. -/
+def movePairs (a : Fin n) (bs : List (Fin n)) : BP n :=
+  .seq (.blk (B.peekA a .done))
+    (.seq (.whil (accSat id) (.blk (B.popA a (B.popA a (pushAll bs (pushAllC bs true (B.peekA a .done)))))))
+      (.blk (B.popA a (B.clr .done))))
+
+theorem movePairs_run (a : Fin n) (bs : List (Fin n)) (ha : a ∉ bs) (hbs : bs.Nodup)
+    (xs rest : List Bool) (v : Option Bool) (S : BS n) (hS : S a = pairs xs ++ false :: rest) :
+    Run (movePairs a bs) (v, S)
+      (none, fun k => if k = a then rest else if k ∈ bs then pairs xs.reverse ++ S k else S k)
+      (2 * xs.length + 3) := by
+  let G : ℕ → BS n := fun i k =>
+    if k = a then pairs (xs.drop i) ++ false :: rest
+    else if k ∈ bs then pairs (xs.take i).reverse ++ S k else S k
+  let F : ℕ → Option Bool × BS n := fun i => ((pairs (xs.drop i) ++ false :: rest).head?, G i)
+  have hG0 : G 0 = S := by
+    funext k; by_cases hk : k = a
+    · subst hk; simp [G, hS]
+    · by_cases hk2 : k ∈ bs <;> simp [G, hk, hk2]
+  have key := Run.whil_iter (c := accSat id)
+    (body := .blk (B.popA a (B.popA a (pushAll bs (pushAllC bs true (B.peekA a .done))))))
+    xs.length F (fun _ => 1)
+    (fun i hi => by
+      have hx : xs.drop i = xs[i] :: xs.drop (i + 1) := List.drop_eq_getElem_cons hi
+      refine ⟨?_, ?_⟩
+      · show accSat id ((pairs (xs.drop i) ++ false :: rest).head?) = true
+        rw [hx]; rfl
+      refine Run.reto (Run.blk _ (F i)) ?_
+      have hGa : G i a = true :: xs[i] :: (pairs (xs.drop (i + 1)) ++ false :: rest) := by
+        show (if a = a then pairs (xs.drop i) ++ false :: rest else _) = _
+        rw [if_pos rfl, hx]; rfl
+      simp only [F, Blk.run, B.popA]
+      rw [hGa]
+      simp only [List.head?_cons, List.tail_cons, Function.update_self]
+      rw [run_pushAll bs hbs, run_pushAllC bs hbs]
+      simp only [B.peekA, Blk.run, Option.getD_some]
+      refine Prod.ext ?_ ?_
+      · simp [ha, Function.update_apply]
+      · funext k
+        simp only [G, Function.update_apply]
+        by_cases hk : k = a
+        · subst hk; simp [ha]
+        · by_cases hk2 : k ∈ bs
+          · simp only [hk, hk2, ite_false, ite_true, List.take_add_one, List.getElem?_eq_getElem hi,
+              Option.toList_some, List.reverse_append, List.reverse_singleton, List.singleton_append,
+              pairs_cons, List.cons_append, List.nil_append]
+          · simp [hk, hk2])
+    (by show accSat id ((pairs (xs.drop xs.length) ++ false :: rest).head?) = false; simp [accSat])
+  have h1 : Run (.blk (B.peekA a .done) : BP n) (v, S) (F 0) 1 := by
+    refine Run.reto (Run.blk _ _) ?_
+    simp only [F, B.peekA, Blk.run, List.drop_zero, hG0, hS]
+  have h3 := Run.blk (B.popA a (B.clr .done) : BB n) (F xs.length)
+  refine Run.retime (Run.reto (Run.seq h1 (Run.seq key h3)) ?_) ?_
+  · simp only [F, Blk.run, B.popA, B.clr, List.drop_length, pairs_nil, List.nil_append]
+    refine Prod.ext rfl ?_
+    funext k
+    simp only [G, Function.update_apply, List.drop_length, pairs_nil, List.nil_append,
+      List.take_length]
+    by_cases hk : k = a
+    · subst hk; simp
+    · simp [hk]
+  · simp; ring
+
+/-- Copy a pair-encoded token (with terminator) from the top of `a` onto `b`, using `t`
+(which ends as it started). -/
+def copyNat (a b t : Fin n) : BP n :=
+  .seq (.blk (B.pushC t false .done))
+    (.seq (movePairs a [t])
+      (.seq (.blk (B.pushC a false (B.pushC b false .done))) (movePairs t [a, b])))
+
+theorem copyNat_run (a b t : Fin n) (hab : a ≠ b) (hat : a ≠ t) (hbt : b ≠ t)
+    (xs rest : List Bool) (v : Option Bool) (S : BS n) (hS : S a = pairs xs ++ false :: rest) :
+    Run (copyNat a b t) (v, S)
+      (none, fun k => if k = b then pairs xs ++ false :: S b else S k)
+      (4 * xs.length + 8) := by
+  have h1 := Run.blk (B.pushC t false .done : BB n) (v, S)
+  simp only [B.pushC, Blk.run] at h1
+  have h2 := movePairs_run a [t] (by simpa using hat) (by simp) xs rest v
+    (Function.update S t (false :: S t)) (by rw [Function.update_of_ne hat]; exact hS)
+  set S2 : BS n := fun k => if k = a then rest else if k ∈ [t] then pairs xs.reverse ++
+    Function.update S t (false :: S t) k else Function.update S t (false :: S t) k with hS2
+  have h3 := Run.blk (B.pushC a false (B.pushC b false .done) : BB n) (none, S2)
+  simp only [B.pushC, Blk.run] at h3
+  have hS3 : (Function.update (Function.update S2 a (false :: S2 a)) b
+      (false :: Function.update S2 a (false :: S2 a) b)) t = pairs xs.reverse ++ false :: S t := by
+    simp [Function.update_apply, hS2, hat.symm, hbt.symm, Ne.symm hat]
+  have h4 := movePairs_run t [a, b] (by simp [hat.symm, hbt.symm, Ne.symm hat, Ne.symm hbt])
+    (by simp [hab]) xs.reverse (S t) none _ hS3
+  refine Run.retime (Run.reto (Run.seq h1 (Run.seq h2 (Run.seq h3 h4))) ?_) ?_
+  · refine Prod.ext rfl ?_
+    funext k
+    by_cases hkt : k = t
+    · subst hkt; simp [Ne.symm hbt]
+    · by_cases hka : k = a
+      · subst hka; simp [hS2, Function.update_apply, hab, hat, hS]
+      · by_cases hkb : k = b
+        · subst hkb; simp [hS2, Function.update_apply, hab, hbt, Ne.symm hab]
+        · simp [hS2, Function.update_apply, hka, hkb, hkt]
+  · simp; ring
+
+end TMC
+end
+
+
+-- ==== PEqualNP.TMC.Wrap
+section
+
+/-!
+# TMC wrapper: a structured program with a `Run` specification is a `TM2ComputableInTime`
+-/
+
+namespace TMC
+open Turing
+
+variable {K : Type} [DecidableEq K] [Fintype K] {Γ : K → Type} {σ : Type} [Fintype σ]
+
+namespace Prog
+
+/-- The bundled machine of a program: input stack `k₀`, output stack `k₁`, initial state `v₀`. -/
+abbrev machine (p : Prog Γ σ) (k₀ k₁ : K) (v₀ : σ) [Fintype (Γ k₀)] : FinTM2 where
+  K := K
+  k₀ := k₀
+  k₁ := k₁
+  Γ := Γ
+  Λ := Option (Lbl p)
+  main := some (entry p)
+  σ := σ
+  initialState := v₀
+  m := fun l => match l with
+    | none => .halt
+    | some x => code p some none x
+
+/-- The starting stacks: `l` on stack `k₀`, the rest empty. -/
+def initS (k₀ : K) (l : List (Γ k₀)) : Stk Γ := fun k =>
+  @dite (List (Γ k)) (k = k₀) (inferInstance) (fun h => by rw [h]; exact l) fun _ => []
+
+@[simp] theorem initS_self (k₀ : K) (l : List (Γ k₀)) : initS k₀ l k₀ = l := by
+  simp [initS]
+
+@[simp] theorem initS_ne (k₀ : K) (l : List (Γ k₀)) (k : K) (h : k ≠ k₀) : initS k₀ l k = [] := by
+  simp [initS, h]
+
+theorem initList_stk (p : Prog Γ σ) (k₀ k₁ : K) (v₀ : σ) [Fintype (Γ k₀)] (l : List (Γ k₀)) :
+    (initList (machine p k₀ k₁ v₀) l).stk = initS k₀ l := rfl
+
+theorem haltList_stk (p : Prog Γ σ) (k₀ k₁ : K) (v₀ : σ) [Fintype (Γ k₀)] (l : List (Γ k₁)) :
+    (haltList (machine p k₀ k₁ v₀) l).stk = initS k₁ l := rfl
+
+/-- A run from the initial to the final configuration gives a TM2 run in one more step. -/
+theorem outputsInTime (p : Prog Γ σ) (k₀ k₁ : K) (v₀ : σ) [Fintype (Γ k₀)]
+    (l : List (Γ k₀)) (l' : List (Γ k₁)) (t : ℕ)
+    (h : Run p (v₀, initS k₀ l) (v₀, initS k₁ l') t) :
+    iter (machine p k₀ k₁ v₀).m (t + 1) (initList (machine p k₀ k₁ v₀) l) =
+      some (haltList (machine p k₀ k₁ v₀) l') := by
+  have h1 := run_code (machine p k₀ k₁ v₀).m h some none (fun x => rfl)
+  have e1 : initList (machine p k₀ k₁ v₀) l = ⟨some (some (entry p)), v₀, initS k₀ l⟩ := rfl
+  rw [e1, iter_add _ t 1 _ _ h1]
+  rfl
+
+/-- The wrapper: a program meeting its specification within `T` steps computes `f` in time `T`. -/
+theorem computableInTime {α β αΓ βΓ : Type} (ea : α → List αΓ) (eb : β → List βΓ) (f : α → β)
+    (p : Prog Γ σ) (k₀ k₁ : K) (v₀ : σ) [Fintype (Γ k₀)]
+    (ein : Γ k₀ ≃ αΓ) (eout : Γ k₁ ≃ βΓ) (T : ℕ → ℕ)
+    (h : ∀ a, ∃ t, t + 1 ≤ T (ea a).length ∧
+      Run p (v₀, initS k₀ ((ea a).map ein.symm)) (v₀, initS k₁ ((eb (f a)).map eout.symm)) t) :
+    PEqualNP.Library.ComputableInTime ea eb f T := by
+  refine ⟨⟨⟨machine p k₀ k₁ v₀, ein, eout⟩, T, fun a => ?_⟩, fun n => le_rfl⟩
+  exact ⟨⟨(h a).choose + 1, outputsInTime p k₀ k₁ v₀ _ _ _ (h a).choose_spec.2⟩,
+    (h a).choose_spec.1⟩
+
+/-- Polynomial-time wrapper: the step count is bounded by a polynomial in the input length. -/
+theorem computableInPolyTime {α β αΓ βΓ : Type} (ea : α → List αΓ) (eb : β → List βΓ) (f : α → β)
+    (p : Prog Γ σ) (k₀ k₁ : K) (v₀ : σ) [Fintype (Γ k₀)]
+    (ein : Γ k₀ ≃ αΓ) (eout : Γ k₁ ≃ βΓ) (P : Polynomial ℕ)
+    (h : ∀ a, ∃ t, t + 1 ≤ P.eval (ea a).length ∧
+      Run p (v₀, initS k₀ ((ea a).map ein.symm)) (v₀, initS k₁ ((eb (f a)).map eout.symm)) t) :
+    PEqualNP.Library.ComputableInPolyTime ea eb f :=
+  ⟨⟨⟨machine p k₀ k₁ v₀, ein, eout⟩, P, fun a =>
+    ⟨⟨(h a).choose + 1, outputsInTime p k₀ k₁ v₀ _ _ _ (h a).choose_spec.2⟩, (h a).choose_spec.1⟩⟩⟩
+
+/-- A bound `c * (n + 1) ^ d` is polynomial. -/
+theorem polyBound (c d n : ℕ) : c * (n + 1) ^ d = (Polynomial.C c * (Polynomial.X + 1) ^ d).eval n := by
+  simp
+
+end Prog
+end TMC
+end
+
+
+-- ==== PEqualNP.TMC.AddBits
+section
+
+/-! Ripple-carry addition on little-endian `Nat.bits`. -/
+
+namespace TMC.AddBits
+
+/-- Ripple-carry addition of little-endian bit lists with carry-in `c`. -/
+def addc : Bool → List Bool → List Bool → List Bool
+  | c, [], [] => if c then [true] else []
+  | c, x :: t, [] => (x != c) :: addc (x && c) t []
+  | c, [], y :: u => (y != c) :: addc (y && c) [] u
+  | c, x :: t, y :: u => (x != (y != c)) :: addc ((x && y) || (c && (x != y))) t u
+
+theorem bits_pos (a : ℕ) (h : a ≠ 0) : Nat.bits a = (a % 2 == 1) :: Nat.bits (a / 2) := by
+  have ha : a = Nat.bit (a % 2 == 1) (a / 2) := by
+    rcases Nat.mod_two_eq_zero_or_one a with h2 | h2 <;> simp [Nat.bit, h2] <;> omega
+  conv_lhs => rw [ha]
+  rw [Nat.bits_append_bit]
+  intro h0
+  rcases Nat.mod_two_eq_zero_or_one a with h2 | h2 <;> simp [h2] <;> omega
+
+/-- `Nat.bits a` as head bit and tail, valid also for `a = 0` in the form used by `addc`. -/
+theorem bits_split (a : ℕ) : Nat.bits a = if a = 0 then [] else (a % 2 == 1) :: Nat.bits (a / 2) := by
+  split_ifs with h
+  · subst h; rfl
+  · exact bits_pos a h
+
+theorem bits0 : Nat.bits 0 = [] := rfl
+
+/-- One step of `addc` on `Nat.bits`. -/
+theorem addc_step (a b : ℕ) (c : Bool) (h : ¬ (a = 0 ∧ b = 0)) :
+    addc c (Nat.bits a) (Nat.bits b) =
+      ((a % 2 == 1) != ((b % 2 == 1) != c)) ::
+        addc ((a % 2 == 1 && b % 2 == 1) || (c && ((a % 2 == 1) != (b % 2 == 1))))
+          (Nat.bits (a / 2)) (Nat.bits (b / 2)) := by
+  by_cases a0 : a = 0
+  · have b0 : b ≠ 0 := by tauto
+    subst a0
+    rw [bits_pos b b0]
+    simp only [Nat.zero_mod, Nat.zero_div, bits0, addc]
+    cases c <;> cases (b % 2 == 1) <;> simp [addc]
+  · by_cases b0 : b = 0
+    · subst b0
+      rw [bits_pos a a0]
+      simp only [Nat.zero_mod, Nat.zero_div, bits0, addc]
+      cases c <;> cases (a % 2 == 1) <;> simp [addc]
+    · rw [bits_pos a a0, bits_pos b b0, addc]
+
+theorem bits_add : ∀ N a b (c : Bool), a + b ≤ N →
+    Nat.bits (a + b + c.toNat) = addc c (Nat.bits a) (Nat.bits b) := by
+  intro N
+  induction N with
+  | zero =>
+    intro a b c h
+    obtain ⟨rfl, rfl⟩ : a = 0 ∧ b = 0 := by omega
+    cases c <;> simp [addc]
+  | succ N ih =>
+    intro a b c h
+    by_cases h0 : a = 0 ∧ b = 0
+    · obtain ⟨rfl, rfl⟩ := h0; cases c <;> simp [addc]
+    have hs : a + b + c.toNat ≠ 0 := by omega
+    rw [bits_pos _ hs, addc_step a b c h0,
+      ← ih (a / 2) (b / 2) _ (by omega)]
+    clear ih
+    congr 1
+    · rcases Nat.mod_two_eq_zero_or_one a with ha | ha <;>
+      rcases Nat.mod_two_eq_zero_or_one b with hb | hb <;>
+      cases c <;> simp [ha, hb] <;> omega
+    · congr 1
+      rcases Nat.mod_two_eq_zero_or_one a with ha | ha <;>
+      rcases Nat.mod_two_eq_zero_or_one b with hb | hb <;>
+      cases c <;> simp [ha, hb] <;> omega
+
+/-- Addition with no carry-in. -/
+theorem bits_add' (a b : ℕ) : Nat.bits (a + b) = addc false (Nat.bits a) (Nat.bits b) := by
+  simpa using bits_add (a + b) a b false le_rfl
+
+end TMC.AddBits
+end
+
+
+-- ==== PEqualNP.Defs.CircuitLowerBounds
+section
+
+/-!
+# Boolean circuits and nonuniform classes
+
+The ruling behind this file is `CircuitLowerBounds/README.md`. The pinned Mathlib has no
+Boolean circuits, so they are defined here, as straight-line programs.
+
+A circuit on an input string `x` has wires numbered from `0`. Wires `0` to `x.length - 1`
+carry the input bits. Each gate, in order, adds one wire: its operation applied to the values
+of the wires it names. A gate can only see wires that exist when it is evaluated (inputs and
+earlier gates), so a circuit is acyclic by construction. A wire index that does not exist
+yet reads `false`. The value of the circuit is the value of its output wire.
+
+Gates have unbounded fan-in. A class that wants fan-in two says so (`SIZE`).
+-/
+
+namespace PEqualNP.CircuitLowerBounds
+
+/-- The operation of a gate. -/
+inductive GateOp where
+  /-- AND of all inputs (`true` on no inputs). -/
+  | and
+  /-- OR of all inputs (`false` on no inputs). -/
+  | or
+  /-- NOT of the first input. Further inputs are ignored; on no inputs it is `true`. -/
+  | not
+  /-- MOD `m`: `true` exactly when the number of true inputs is divisible by `m`. -/
+  | mod (m : ℕ)
+  /-- MAJORITY: `true` exactly when at least half of the inputs are true. -/
+  | maj
+
+/-- The value of a gate operation on the list of its input values. -/
+def GateOp.eval : GateOp → List Bool → Bool
+  | GateOp.and, l => l.all id
+  | GateOp.or, l => l.any id
+  | GateOp.not, l => !(l.headD false)
+  | GateOp.mod m, l => decide (l.count true % m = 0)
+  | GateOp.maj, l => decide (l.length ≤ 2 * l.count true)
+
+/-- A gate: an operation and the wires it reads, in order, repetitions allowed. -/
+structure Gate where
+  /-- The operation. -/
+  op : GateOp
+  /-- The indices of the wires it reads. -/
+  inputs : List ℕ
+
+/-- A circuit: its gates in evaluation order and the index of its output wire. -/
+structure Circuit where
+  /-- The gates. Gate number `j` (from `0`) produces wire `(input length) + j`. -/
+  gates : List Gate
+  /-- The index of the output wire. -/
+  output : ℕ
+
+/-- The values of all wires of `C` on input `x`: the bits of `x`, then one value per gate. -/
+def Circuit.wires (C : Circuit) (x : List Bool) : List Bool :=
+  C.gates.foldl (fun w g => w ++ [g.op.eval (g.inputs.map fun i => w.getD i false)]) x
+
+/-- The value of `C` on input `x`: the value of its output wire (`false` if there is none). -/
+def Circuit.eval (C : Circuit) (x : List Bool) : Bool :=
+  (C.wires x).getD C.output false
+
+/-- The size of a circuit: its number of gates. Input wires are not counted. -/
+def Circuit.size (C : Circuit) : ℕ :=
+  C.gates.length
+
+/-- The depth of every wire of `C` on `n` inputs: an input wire has depth `0`, and a gate has
+depth one more than the largest depth among the wires it reads (a wire that does not exist
+counts as depth `0`). Every gate counts, NOT gates included. -/
+def Circuit.depths (C : Circuit) (n : ℕ) : List ℕ :=
+  C.gates.foldl (fun d g => d ++ [(g.inputs.map fun i => d.getD i 0).foldr max 0 + 1])
+    (List.replicate n 0)
+
+/-- The depth of `C` on `n` inputs: the depth of its output wire. -/
+def Circuit.depth (C : Circuit) (n : ℕ) : ℕ :=
+  (C.depths n).getD C.output 0
+
+/-- `C` decides `L` on inputs of length `n`. -/
+def Circuit.Decides (C : Circuit) (L : Language Bool) (n : ℕ) : Prop :=
+  ∀ x : List Bool, x.length = n → (C.eval x = true ↔ x ∈ L)
+
+/-- SIZE(s): the languages decided, at every input length `n`, by a circuit of AND, OR and NOT
+gates of fan-in at most two with at most `s n` gates. One circuit per length, no uniformity. -/
+def SIZE (s : ℕ → ℕ) : Set (Language Bool) :=
+  {L | ∀ n, ∃ C : Circuit,
+    (∀ g ∈ C.gates, g.op ∈ ({GateOp.and, GateOp.or, GateOp.not} : Set GateOp) ∧
+      g.inputs.length ≤ 2) ∧
+    C.size ≤ s n ∧ C.Decides L n}
+
+/-- P/poly: the languages with circuits of polynomial size. -/
+def PPoly : Set (Language Bool) :=
+  {L | ∃ p : Polynomial ℕ, L ∈ SIZE fun n => p.eval n}
+
+/-- The languages decided, at every input length `n`, by a circuit with gates from the basis
+`B`, of unbounded fan-in, with at most `s n` gates, each reading at most `s n` wires, and of
+depth at most `d`. -/
+def SizeDepth (B : Set GateOp) (s : ℕ → ℕ) (d : ℕ) : Set (Language Bool) :=
+  {L | ∀ n, ∃ C : Circuit,
+    (∀ g ∈ C.gates, g.op ∈ B ∧ g.inputs.length ≤ s n) ∧
+    C.size ≤ s n ∧ C.depth n ≤ d ∧ C.Decides L n}
+
+/-- AC0: polynomial size, constant depth, unbounded fan-in AND, OR and NOT gates. -/
+def AC0 : Set (Language Bool) :=
+  {L | ∃ (p : Polynomial ℕ) (d : ℕ),
+    L ∈ SizeDepth {GateOp.and, GateOp.or, GateOp.not} (fun n => p.eval n) d}
+
+/-- AC0[m]: AC0 with MOD `m` gates as well, for one fixed `m`. -/
+def AC0Mod (m : ℕ) : Set (Language Bool) :=
+  {L | ∃ (p : Polynomial ℕ) (d : ℕ),
+    L ∈ SizeDepth {GateOp.and, GateOp.or, GateOp.not, GateOp.mod m} (fun n => p.eval n) d}
+
+/-- ACC0: the union of AC0[m] over all `m`. -/
+def ACC0 : Set (Language Bool) :=
+  {L | ∃ m : ℕ, L ∈ AC0Mod m}
+
+/-- TC0: polynomial size, constant depth, unbounded fan-in AND, OR, NOT and MAJORITY gates. -/
+def TC0 : Set (Language Bool) :=
+  {L | ∃ (p : Polynomial ℕ) (d : ℕ),
+    L ∈ SizeDepth {GateOp.and, GateOp.or, GateOp.not, GateOp.maj} (fun n => p.eval n) d}
+
+/-- Depth-two threshold circuits (a threshold gate of threshold gates, THR of THR) with at
+most `s n` bottom gates and integer weights of any magnitude. At length `n` there are `k`
+bottom gates; gate `j` is true on `x` when the weighted sum of the input bits, with weights
+`w j`, is at least `t j`; the circuit is true when the weighted sum of the bottom gates, with
+weights `a`, is at least `t0`. Negative weights give negations, so no NOT gate is needed. -/
+def THRTHR (s : ℕ → ℕ) : Set (Language Bool) :=
+  {L | ∀ n : ℕ, ∃ (k : ℕ) (w : Fin k → Fin n → ℤ) (t : Fin k → ℤ) (a : Fin k → ℤ) (t0 : ℤ),
+    k ≤ s n ∧ ∀ x : Fin n → Bool, (List.ofFn x ∈ L ↔
+      t0 ≤ ∑ j : Fin k, a j *
+        (if t j ≤ ∑ i : Fin n, w j i * (if x i = true then 1 else 0) then 1 else 0))}
+
+/-! ## Depth-two threshold circuits as data, and their satisfiability problem -/
+
+/-- A depth-two threshold circuit as data. Each bottom gate is a triple: the weights of the
+input bits (in order), the gate's threshold, and the gate's weight at the top gate. `top` is
+the threshold of the top gate. -/
+structure ThrCircuit where
+  /-- The bottom gates: input weights, threshold, weight at the top gate. -/
+  gates : List (List ℤ × ℤ × ℤ)
+  /-- The threshold of the top gate. -/
+  top : ℤ
+
+/-- The number of inputs: the length of the longest weight list. -/
+def ThrCircuit.inputs (c : ThrCircuit) : ℕ :=
+  (c.gates.map fun g => g.1.length).foldr max 0
+
+/-- The value on `x`: a bottom gate is true when the sum of its weights at the true positions
+of `x` reaches its threshold (a position without a weight, or without an input bit, counts
+`0`); the circuit is true when the sum of the top weights of the true gates reaches `top`. -/
+def ThrCircuit.eval (c : ThrCircuit) (x : List Bool) : Bool :=
+  decide (c.top ≤ (c.gates.map fun g =>
+    g.2.2 * (if g.2.1 ≤ ((g.1.zip x).map fun p => if p.2 = true then p.1 else 0).sum
+      then 1 else 0)).sum)
+
+/-- Some input of the right length makes the circuit true. -/
+def ThrCircuit.Satisfiable (c : ThrCircuit) : Prop :=
+  ∃ x : List Bool, x.length = c.inputs ∧ c.eval x = true
+
+/-- A natural number in binary, self-delimiting: each bit is preceded by `true`, and `false`
+ends the number. -/
+def encodeNat (m : ℕ) : List Bool :=
+  (Nat.bits m).flatMap (fun b => [true, b]) ++ [false]
+
+/-- An integer: a sign bit (`true` for negative), then its absolute value. -/
+def encodeInt (z : ℤ) : List Bool :=
+  decide (z < 0) :: encodeNat z.natAbs
+
+/-- A list, self-delimiting: each element is preceded by `true`, and `false` ends the list. -/
+def encodeList {α : Type} (e : α → List Bool) (l : List α) : List Bool :=
+  l.flatMap (fun a => true :: e a) ++ [false]
+
+/-- A depth-two threshold circuit as a binary string, of length linear in the number of bits
+of its weights and thresholds. -/
+def encodeThr (c : ThrCircuit) : List Bool :=
+  encodeList (fun g => encodeList encodeInt g.1 ++ encodeInt g.2.1 ++ encodeInt g.2.2) c.gates
+    ++ encodeInt c.top
+
+/-- The set `S` is decided by one machine that, on each `a`, halts with the answer within
+`T a` steps. Unlike `PEqualNP.Library.DecidableInTime`, the bound may depend on the input
+itself and not only on the length of its encoding. -/
+def DecidableWithin {α : Type} (ea : α → List Bool) (S : Set α) (T : α → ℕ) : Prop :=
+  ∃ (f : α → Bool) (c : Turing.TM2ComputableAux Bool Bool), (∀ a, a ∈ S ↔ f a = true) ∧
+    ∀ a, Nonempty (Turing.TM2OutputsInTime c.tm ((ea a).map c.inputAlphabet.invFun)
+      (some ((Computability.encodeBool (f a)).map c.outputAlphabet.invFun)) (T a))
+
+/-- The number of inputs of the right length on which the circuit is true. -/
+def ThrCircuit.satCount (c : ThrCircuit) : ℕ :=
+  Fintype.card {x : Fin c.inputs → Bool // c.eval (List.ofFn x) = true}
+
+/-- The function `g` is computed by one machine that, on each `a`, halts with the encoding of
+`g a` within `T a` steps. The function version of `DecidableWithin`. -/
+def ComputableWithin {α β : Type} (ea : α → List Bool) (eb : β → List Bool) (g : α → β)
+    (T : α → ℕ) : Prop :=
+  ∃ c : Turing.TM2ComputableAux Bool Bool,
+    ∀ a, Nonempty (Turing.TM2OutputsInTime c.tm ((ea a).map c.inputAlphabet.invFun)
+      (some ((eb (g a)).map c.outputAlphabet.invFun)) (T a))
+
+end PEqualNP.CircuitLowerBounds
+end
+
+
+-- ==== PEqualNP.TMC.Add
+section
+
+/-! Binary addition of two `encodeNat` numbers by a TMC program. -/
+
+namespace TMC.Add
+open TMC Prog TMC.AddBits
+
+/-! ### The arithmetic, one position at a time (missing bits read as `false`) -/
+
+def hd0 (l : List Bool) : Bool := l.headD false
+def maj (x y c : Bool) : Bool := (x && y) || (c && (x != y))
+def sbit (x y c : Bool) : Bool := x != (y != c)
+
+theorem addc_unfold (c : Bool) (A B : List Bool) (h : A ≠ [] ∨ B ≠ []) :
+    addc c A B = sbit (hd0 A) (hd0 B) c :: addc (maj (hd0 A) (hd0 B) c) A.tail B.tail := by
+  rcases A with _ | ⟨x, t⟩ <;> rcases B with _ | ⟨y, u⟩
+  · simp at h
+  · cases c <;> cases y <;> simp [addc, sbit, maj, hd0]
+  · cases c <;> cases x <;> simp [addc, sbit, maj, hd0]
+  · simp [addc, sbit, maj, hd0]
+
+/-- The carry before position `i`. -/
+def cs (c : Bool) (A B : List Bool) : ℕ → Bool
+  | 0 => c
+  | i + 1 => maj (hd0 (A.drop i)) (hd0 (B.drop i)) (cs c A B i)
+
+/-- The sum bit at position `i`. -/
+def ob (c : Bool) (A B : List Bool) (i : ℕ) : Bool :=
+  sbit (hd0 (A.drop i)) (hd0 (B.drop i)) (cs c A B i)
+
+theorem addc_prefix (c : Bool) (A B : List Bool) :
+    ∀ i, i ≤ max A.length B.length →
+    addc c A B = (List.range i).map (ob c A B) ++ addc (cs c A B i) (A.drop i) (B.drop i) := by
+  intro i
+  induction i with
+  | zero => intro _; simp [cs]
+  | succ i ih =>
+    intro hi
+    rw [ih (by omega), addc_unfold _ _ _ (by
+      by_cases hA : i < A.length
+      · left; simp; omega
+      · right; simp; omega)]
+    simp [List.range_succ, ob, cs, List.tail_drop]
+
+/-! ### The program (stacks: 0 input, 1 output, 2 temp, 3 A, 4 carry, 5 reversed result) -/
+
+def mk (s0 s1 s2 s3 s4 s5 : List Bool) : BS 6 := ![s0, s1, s2, s3, s4, s5]
+
+theorem mk_ext {S : BS 6} {s0 s1 s2 s3 s4 s5 : List Bool} (h0 : S 0 = s0) (h1 : S 1 = s1)
+    (h2 : S 2 = s2) (h3 : S 3 = s3) (h4 : S 4 = s4) (h5 : S 5 = s5) : S = mk s0 s1 s2 s3 s4 s5 := by
+  funext k; fin_cases k <;> simp [mk, h0, h1, h2, h3, h4, h5]
+
+/-- Read the next bit of a pair token on `a` (`false`, without popping, at its terminator). -/
+def withTok (a : Fin 6) (k : Bool → BB 6) : BB 6 :=
+  B.peekA a (.branch (accSat id) (B.popA a (B.popA a (.branch (accSat id) (k true) (k false))))
+    (k false))
+
+/-- Read (and clear) the carry on stack 4. -/
+def withCarry (k : Bool → BB 6) : BB 6 :=
+  B.peekA 4 (.branch (accSat id) (B.popA 4 (k true)) (k false))
+
+/-- After a step: the accumulator says whether either token goes on. -/
+def cont : BB 6 := B.peekA 3 (.branch (accSat id) .done (B.peekA 0 .done))
+
+def leaf (x y c : Bool) : BB 6 :=
+  B.pushC 5 true (B.pushC 5 (sbit x y c) (if maj x y c then B.pushC 4 true cont else cont))
+
+def body : BB 6 := withTok 3 fun x => withTok 0 fun y => withCarry fun c => leaf x y c
+
+def cst (c : Bool) : List Bool := if c then [true] else []
+
+def accOf (A B : List Bool) : Option Bool := if A ≠ [] ∨ B ≠ [] then some true else some false
+
+theorem cont_run (A B : List Bool) (v : Option Bool) (s1 s2 s4 s5 : List Bool) {R : List Bool} :
+    Blk.run cont (v, mk (pairs B ++ false :: R) s1 s2 (pairs A ++ [false]) s4 s5) =
+      (accOf A B, mk (pairs B ++ false :: R) s1 s2 (pairs A ++ [false]) s4 s5) := by
+  rcases A with _ | ⟨x, t⟩ <;> rcases B with _ | ⟨y, u⟩ <;>
+    simp [cont, Blk.run, B.peekA, accSat, accOf, mk]
+
+theorem body_run (A B : List Bool) (c : Bool) (P : List Bool) (h : A ≠ [] ∨ B ≠ [])
+    (v : Option Bool) :
+    Blk.run body (v, mk (pairs B ++ [false]) [] [] (pairs A ++ [false]) (cst c) P) =
+      (accOf A.tail B.tail, mk (pairs B.tail ++ [false]) [] [] (pairs A.tail ++ [false])
+        (cst (maj (hd0 A) (hd0 B) c)) (sbit (hd0 A) (hd0 B) c :: true :: P)) := by
+  rcases A with _ | ⟨x, t⟩ <;> rcases B with _ | ⟨y, u⟩
+  · simp at h
+  all_goals
+    simp only [body, withTok, withCarry, B.peekA, B.popA, Blk.run, mk, pairs_cons,
+      List.cons_append, List.nil_append, pairs_nil, List.head?_cons, accSat, id, cond_true,
+      cond_false, Function.update_apply, List.tail_cons, hd0, List.headD_cons, List.headD_nil,
+      List.tail_nil]
+    cases c <;> (try cases x) <;> (try cases y) <;>
+      simp [cst, leaf, maj, sbit, B.pushC, Blk.run, Function.update_apply, cont_run, cont,
+        B.peekA, accSat, accOf, mk] <;>
+      (try constructor) <;>
+      (try (funext k; fin_cases k <;> simp [Function.update_apply])) <;>
+      ((try cases t) <;> (try cases u) <;> (try simp [pairs])) <;>
+      (funext k; fin_cases k <;> simp [Function.update_apply])
+
+/-- The reversed output prefix after `i` steps. -/
+def outP (c : Bool) (A B : List Bool) (i : ℕ) : List Bool :=
+  (pairs ((List.range i).map (ob c A B))).reverse
+
+theorem outP_succ (c : Bool) (A B : List Bool) (i : ℕ) :
+    outP c A B (i + 1) = ob c A B i :: true :: outP c A B i := by
+  simp [outP, List.range_succ, pairs_append, pairs]
+
+theorem loop_run (A B : List Bool) (c : Bool) :
+    Run (.whil (accSat id) (.blk body) : BP 6)
+      (accOf A B, mk (pairs B ++ [false]) [] [] (pairs A ++ [false]) (cst c) [])
+      (some false, mk [false] [] [] [false] (cst (cs c A B (max A.length B.length)))
+        (outP c A B (max A.length B.length)))
+      ((∑ i ∈ Finset.range (max A.length B.length), (1 + 1)) + 1) := by
+  let N := max A.length B.length
+  let F : ℕ → Option Bool × BS 6 := fun i =>
+    (accOf (A.drop i) (B.drop i), mk (pairs (B.drop i) ++ [false]) [] [] (pairs (A.drop i) ++ [false])
+      (cst (cs c A B i)) (outP c A B i))
+  have key := Run.whil_iter (c := accSat id) (body := .blk body) N F (fun _ => 1)
+    (fun i hi => by
+      have hne : A.drop i ≠ [] ∨ B.drop i ≠ [] := by
+        by_cases hA : i < A.length
+        · left; simp; omega
+        · right; simp; omega
+      have h' : i < A.length ∨ i < B.length := by simp only [N] at hi; omega
+      refine ⟨by simp [F, accOf, accSat, h'], ?_⟩
+      refine Run.reto (Run.blk _ (F i)) ?_
+      simp only [F]
+      rw [body_run _ _ _ _ hne, List.tail_drop, List.tail_drop, outP_succ]
+      rfl)
+    (by simp [F, N, accOf, accSat])
+  have h0 : F 0 = (accOf A B, mk (pairs B ++ [false]) [] [] (pairs A ++ [false]) (cst c) []) := by
+    simp [F, cs, outP]
+  rw [← h0]
+  refine Run.reto key ?_
+  have hA : A.drop N = [] := List.drop_eq_nil_of_le (le_max_left _ _)
+  have hB : B.drop N = [] := List.drop_eq_nil_of_le (le_max_right _ _)
+  simp only [F, hA, hB]
+  exact Prod.ext (by simp [accOf]) (by simp [N])
+
+def tailB : BB 6 := B.popA 3 (B.popA 0 (B.pushC 1 false .done))
+def finB : BB 6 := withCarry fun c => if c then B.pushC 5 true (B.pushC 5 true tailB) else tailB
+
+theorem finB_run (c : Bool) (P : List Bool) :
+    Blk.run finB (some false, mk [false] [] [] [false] (cst c) P) =
+      (some false, mk [] [false] [] [] [] (if c then true :: true :: P else P)) := by
+  cases c <;> simp [finB, withCarry, tailB, cst, Blk.run, B.peekA, B.popA, B.pushC, accSat, mk] <;>
+    (funext k; fin_cases k <;> simp [Function.update_apply])
+
+def prog : BP 6 :=
+  .seq (.blk (B.pushC 2 false .done)) (.seq (movePairs 0 [2]) (.seq (.blk (B.pushC 3 false .done))
+    (.seq (movePairs 2 [3]) (.seq (.blk cont) (.seq (.whil (accSat id) (.blk body))
+      (.seq (.blk finB) (moveTo 5 [1])))))))
+
+theorem initS_mk (s : List Bool) : Prog.initS (Γ := fun _ : Fin 6 => Bool) 0 s = mk s [] [] [] [] [] := by
+  funext k; fin_cases k <;> simp [Prog.initS, mk]
+
+theorem initS_mk1 (s : List Bool) : Prog.initS (Γ := fun _ : Fin 6 => Bool) 1 s = mk [] s [] [] [] [] := by
+  funext k; fin_cases k <;> simp [Prog.initS, mk]
+
+theorem prog_run (A B : List Bool) :
+    ∃ t, t ≤ 4 * A.length + 6 * max A.length B.length + 20 ∧
+    Run prog (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] [])
+      (none, mk [] (pairs (addc false A B) ++ [false]) [] [] [] []) t := by
+  have h1 := Run.blk (TMC.B.pushC 2 false .done : BB 6) (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] [])
+  have e1 : Blk.run (TMC.B.pushC 2 false .done : BB 6) (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] []) =
+      (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e1] at h1
+  have h2 := movePairs_run (0 : Fin 6) [2] (by simp) (by simp) A (pairs B ++ [false]) none
+    (mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] []) (by simp [mk])
+  have e2 : (fun k => if k = (0 : Fin 6) then pairs B ++ [false] else if k ∈ [(2 : Fin 6)] then
+      pairs A.reverse ++ mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] [] k
+      else mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] [] k) =
+      mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [] [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e2] at h2
+  have h3 := Run.blk (TMC.B.pushC 3 false .done : BB 6) (none, mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [] [] [])
+  have e3 : Blk.run (TMC.B.pushC 3 false .done : BB 6) (none, mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [] [] []) =
+      (none, mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e3] at h3
+  have h4 := movePairs_run (2 : Fin 6) [3] (by simp) (by simp) A.reverse [] none
+    (mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] []) (by simp [mk])
+  have e4 : (fun k => if k = (2 : Fin 6) then ([] : List Bool) else if k ∈ [(3 : Fin 6)] then
+      pairs A.reverse.reverse ++ mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] [] k
+      else mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] [] k) =
+      mk (pairs B ++ [false]) [] [] (pairs A ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e4] at h4
+  have h5 := Run.blk cont (none, mk (pairs B ++ [false]) [] [] (pairs A ++ [false]) [] [])
+  rw [cont_run A B none [] [] [] []] at h5
+  have h6 := loop_run A B false
+  rw [show cst false = [] from rfl] at h6
+  have h7 := Run.blk finB (some false, mk [false] [] [] [false] (cst (cs false A B (max A.length B.length)))
+    (outP false A B (max A.length B.length)))
+  rw [finB_run] at h7
+  set P' := if cs false A B (max A.length B.length) = true then
+    true :: true :: outP false A B (max A.length B.length) else outP false A B (max A.length B.length) with hP'
+  have h8 := moveTo_run (5 : Fin 6) [1] (by simp) (by simp) (some false) (mk [] [false] [] [] [] P')
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 (Run.seq h4 (Run.seq h5 (Run.seq h6
+    (Run.seq h7 (Run.reto h8 ?_)))))))⟩
+  · have hlen : P'.length ≤ 2 * max A.length B.length + 2 := by
+      rw [hP']; split_ifs <;> simp [outP]
+    simp only [mk, List.length_reverse,
+      Finset.sum_const, Finset.card_range, smul_eq_mul] at *
+    simp at hlen ⊢
+    omega
+  · have hadd := addc_prefix false A B (max A.length B.length) le_rfl
+    simp only [List.drop_eq_nil_of_le (le_max_left A.length B.length),
+      List.drop_eq_nil_of_le (le_max_right A.length B.length)] at hadd
+    refine Prod.ext rfl ?_
+    funext k
+    fin_cases k <;> simp [moveToS, mk, hadd, hP', outP] <;>
+      cases cs false A B (max A.length B.length) <;> simp [addc, pairs_append, pairs]
+
+/-- Addition is polynomial-time on concatenated `encodeNat` codes. -/
+theorem add_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    PEqualNP.CircuitLowerBounds.encodeNat (fun p => p.1 + p.2) := by
+  refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ prog 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 30) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := prog_run (Nat.bits p.1) (Nat.bits p.2)
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs] at ht ⊢
+    have : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    simp [pairs] at this
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+    rw [show PEqualNP.CircuitLowerBounds.encodeNat (p.1 + p.2) =
+      pairs (addc false (Nat.bits p.1) (Nat.bits p.2)) ++ [false] by
+      rw [← bits_add']; rfl]
+    convert hr using 3
+    simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
+end TMC.Add
+
+#print axioms TMC.Add.add_polyTime
+end
+
+
+-- ==== PEqualNP.TMC.ZipNat
+section
+
+/-! A two-input lockstep transducer over `encodeNat a ++ encodeNat b` (one state bit). -/
+
+namespace TMC.ZipNat
+open TMC Prog TMC.Add
+
+variable (stp : Bool → Bool → Bool → Bool) (out : Bool → Bool → Bool → List Bool)
+  (fin : Bool → List Bool)
+
+/-- push a fixed list (its last element ends on top). -/
+def pushL (a : Fin 6) : List Bool → BB 6 → BB 6
+  | [], b => b
+  | x :: l, b => TMC.B.pushC a x (pushL a l b)
+
+theorem run_pushL (a : Fin 6) (l : List Bool) (b : BB 6) (v : Option Bool) (S : BS 6) :
+    Blk.run (pushL a l b) (v, S) = Blk.run b (v, Function.update S a (l.reverse ++ S a)) := by
+  induction l generalizing S with
+  | nil => simp [pushL]
+  | cons x l ih =>
+    simp only [pushL, TMC.B.pushC, Blk.run]
+    rw [ih]
+    congr 2
+    funext k
+    by_cases hk : k = a
+    · subst hk; simp
+    · simp [Function.update_apply, hk]
+
+def leafZ (x y c : Bool) : BB 6 :=
+  pushL 5 (out c x y) (if stp c x y then TMC.B.pushC 4 true cont else cont)
+
+def bodyZ : BB 6 := withTok 3 fun x => withTok 0 fun y => withCarry fun c => leafZ stp out x y c
+
+/-- state before position `i`. -/
+def st (A B : List Bool) : ℕ → Bool
+  | 0 => false
+  | i + 1 => stp (st A B i) (hd0 (A.drop i)) (hd0 (B.drop i))
+
+/-- output of position `i`. -/
+def oz (A B : List Bool) (i : ℕ) : List Bool := out (st stp A B i) (hd0 (A.drop i)) (hd0 (B.drop i))
+
+/-- The reversed output after `i` steps. -/
+def outZ (A B : List Bool) (i : ℕ) : List Bool := ((List.range i).flatMap (oz stp out A B)).reverse
+
+theorem outZ_succ (A B : List Bool) (i : ℕ) :
+    outZ stp out A B (i + 1) = (oz stp out A B i).reverse ++ outZ stp out A B i := by
+  simp [outZ, List.range_succ, List.flatMap_append]
+
+theorem leafZ_run (x y c : Bool) (A B : List Bool) {R : List Bool} (s4 P : List Bool) (v : Option Bool)
+    (h4 : s4 = []) :
+    Blk.run (leafZ stp out x y c) (v, mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) s4 P) =
+      (accOf A B, mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) (cst (stp c x y))
+        ((out c x y).reverse ++ P)) := by
+  subst h4
+  simp only [leafZ, run_pushL]
+  have e : Function.update (mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) [] P) 5
+      ((out c x y).reverse ++ mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) [] P 5) =
+      mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) [] ((out c x y).reverse ++ P) := by
+    funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e]
+  cases hs : stp c x y
+  · simp only [ite_false, Bool.false_eq_true]
+    rw [cont_run]; rfl
+  · simp only [ite_true, TMC.B.pushC, Blk.run]
+    have e2 : Function.update (mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) [] ((out c x y).reverse ++ P)) 4
+        (true :: mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) [] ((out c x y).reverse ++ P) 4) =
+        mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) [true] ((out c x y).reverse ++ P) := by
+      funext k; fin_cases k <;> simp [Function.update_apply, mk]
+    rw [e2, cont_run]; rfl
+
+theorem bodyZ_run (A B : List Bool) {R : List Bool} (c : Bool) (P : List Bool) (h : A ≠ [] ∨ B ≠ [])
+    (v : Option Bool) :
+    Blk.run (bodyZ stp out) (v, mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) (cst c) P) =
+      (accOf A.tail B.tail, mk (pairs B.tail ++ false :: R) [] [] (pairs A.tail ++ [false])
+        (cst (stp c (hd0 A) (hd0 B))) ((out c (hd0 A) (hd0 B)).reverse ++ P)) := by
+  -- read A
+  have rA : ∀ (k : Bool → BB 6) (S : BS 6) (v : Option Bool), S 3 = pairs A ++ [false] →
+      Blk.run (withTok 3 k) (v, S) = Blk.run (k (hd0 A)) (if A = [] then some false else some (hd0 A),
+        if A = [] then S else Function.update S 3 (pairs A.tail ++ [false])) := by
+    intro k S v hS
+    rcases A with _ | ⟨x, t⟩
+    · simp [withTok, TMC.B.peekA, Blk.run, hS, accSat, hd0]
+    · cases x <;> simp [withTok, TMC.B.peekA, TMC.B.popA, Blk.run, hS, accSat, hd0, Function.update_apply]
+  have rB : ∀ (k : Bool → BB 6) (S : BS 6) (v : Option Bool), S 0 = pairs B ++ false :: R →
+      Blk.run (withTok 0 k) (v, S) = Blk.run (k (hd0 B)) (if B = [] then some false else some (hd0 B),
+        if B = [] then S else Function.update S 0 (pairs B.tail ++ false :: R)) := by
+    intro k S v hS
+    rcases B with _ | ⟨y, u⟩
+    · simp [withTok, TMC.B.peekA, Blk.run, hS, accSat, hd0]
+    · cases y <;> simp [withTok, TMC.B.peekA, TMC.B.popA, Blk.run, hS, accSat, hd0, Function.update_apply]
+  have rC : ∀ (k : Bool → BB 6) (S : BS 6) (v : Option Bool), S 4 = cst c →
+      Blk.run (withCarry k) (v, S) = Blk.run (k c) (if c then some true else none,
+        Function.update S 4 []) := by
+    intro k S v hS
+    cases c
+    · simp [withCarry, TMC.B.peekA, Blk.run, hS, accSat, cst]
+      congr 2; funext k; by_cases hk : k = 4
+      · subst hk; simp [hS, cst]
+      · simp [Function.update_apply, hk]
+    · simp [withCarry, TMC.B.peekA, TMC.B.popA, Blk.run, hS, accSat, cst]
+  simp only [bodyZ]
+  rw [rA _ _ _ (by simp [mk])]
+  rw [rB _ _ _ (by split_ifs <;> simp [mk, Function.update_apply])]
+  rw [rC _ _ _ (by split_ifs <;> simp [mk, Function.update_apply])]
+  have hstk : Function.update
+      (if B = [] then
+        (if A = [] then mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) (cst c) P
+          else Function.update (mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) (cst c) P) 3
+            (pairs A.tail ++ [false]))
+        else Function.update
+          (if A = [] then mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) (cst c) P
+            else Function.update (mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) (cst c) P) 3
+              (pairs A.tail ++ [false])) 0 (pairs B.tail ++ false :: R)) 4 [] =
+      mk (pairs B.tail ++ false :: R) [] [] (pairs A.tail ++ [false]) [] P := by
+    funext k
+    by_cases hA : A = [] <;> by_cases hB : B = [] <;> fin_cases k <;>
+      simp [mk, Function.update_apply, hA, hB]
+  rw [hstk, leafZ_run stp out _ _ _ A.tail B.tail [] P _ rfl]
+
+theorem loopZ_run (A B : List Bool) {R : List Bool} :
+    Run (.whil (accSat id) (.blk (bodyZ stp out)) : BP 6)
+      (accOf A B, mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) (cst false) [])
+      (some false, mk (false :: R) [] [] [false] (cst (st stp A B (max A.length B.length)))
+        (outZ stp out A B (max A.length B.length)))
+      ((∑ i ∈ Finset.range (max A.length B.length), (1 + 1)) + 1) := by
+  let N := max A.length B.length
+  let F : ℕ → Option Bool × BS 6 := fun i =>
+    (accOf (A.drop i) (B.drop i), mk (pairs (B.drop i) ++ false :: R) [] [] (pairs (A.drop i) ++ [false])
+      (cst (st stp A B i)) (outZ stp out A B i))
+  have key := Run.whil_iter (c := accSat id) (body := .blk (bodyZ stp out)) N F (fun _ => 1)
+    (fun i hi => by
+      have hne : A.drop i ≠ [] ∨ B.drop i ≠ [] := by
+        by_cases hA : i < A.length
+        · left; simp; omega
+        · right; simp; omega
+      have h' : i < A.length ∨ i < B.length := by simp only [N] at hi; omega
+      refine ⟨by simp [F, accOf, accSat, h'], ?_⟩
+      refine Run.reto (Run.blk _ (F i)) ?_
+      simp only [F]
+      rw [bodyZ_run _ _ _ _ _ _ hne, List.tail_drop, List.tail_drop, outZ_succ]
+      rfl)
+    (by simp [F, N, accOf, accSat])
+  have h0 : F 0 = (accOf A B, mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) (cst false) []) := by
+    simp [F, st, outZ]
+  rw [← h0]
+  refine Run.reto key ?_
+  have hA : A.drop N = [] := List.drop_eq_nil_of_le (le_max_left _ _)
+  have hB : B.drop N = [] := List.drop_eq_nil_of_le (le_max_right _ _)
+  simp only [F, hA, hB]
+  exact Prod.ext (by simp [accOf]) (by simp [N])
+
+def finZ : BB 6 :=
+  withCarry fun c => pushL 5 (fin c) (TMC.B.popA 3 (TMC.B.popA 0 .done))
+
+theorem finZ_run (c : Bool) (R : List Bool) :
+    Blk.run (finZ fin) (some false, mk [false] [] [] [false] (cst c) R) =
+      (some false, mk [] [] [] [] [] ((fin c).reverse ++ R)) := by
+  cases c <;>
+  · simp only [finZ, withCarry, TMC.B.peekA, TMC.B.popA, Blk.run, run_pushL, cst, mk, accSat]
+    simp
+    funext k; fin_cases k <;> simp [Function.update_apply]
+
+def progZ : BP 6 :=
+  .seq (.blk (TMC.B.pushC 2 false .done)) (.seq (movePairs 0 [2]) (.seq (.blk (TMC.B.pushC 3 false .done))
+    (.seq (movePairs 2 [3]) (.seq (.blk cont) (.seq (.whil (accSat id) (.blk (bodyZ stp out)))
+      (.seq (.blk (finZ fin)) (moveTo 5 [1])))))))
+
+/-- The transducer's output on bit lists `A`, `B`. -/
+def zipOut (A B : List Bool) : List Bool :=
+  (List.range (max A.length B.length)).flatMap (oz stp out A B) ++ fin (st stp A B (max A.length B.length))
+
+theorem outZ_length (A B : List Bool) (hout : ∀ c x y, (out c x y).length ≤ 2) :
+    ∀ i, (outZ stp out A B i).length ≤ 2 * i := by
+  intro i
+  induction i with
+  | zero => simp [outZ]
+  | succ i ih =>
+    rw [outZ_succ, List.length_append, List.length_reverse]
+    have := hout (st stp A B i) (hd0 (A.drop i)) (hd0 (B.drop i))
+    simp only [oz]; omega
+
+theorem progZ_run (A B : List Bool) (hout : ∀ c x y, (out c x y).length ≤ 2)
+    (hfin : ∀ c, (fin c).length ≤ 3) :
+    ∃ t, t ≤ 4 * A.length + 6 * max A.length B.length + 20 ∧
+    Run (progZ stp out fin) (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] [])
+      (none, mk [] (zipOut stp out fin A B) [] [] [] []) t := by
+  have h1 := Run.blk (TMC.B.pushC 2 false .done : BB 6) (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] [])
+  have e1 : Blk.run (TMC.B.pushC 2 false .done : BB 6) (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] []) =
+      (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e1] at h1
+  have h2 := movePairs_run (0 : Fin 6) [2] (by simp) (by simp) A (pairs B ++ [false]) none
+    (mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] []) (by simp [mk])
+  have e2 : (fun k => if k = (0 : Fin 6) then pairs B ++ [false] else if k ∈ [(2 : Fin 6)] then
+      pairs A.reverse ++ mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] [] k
+      else mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] [] k) =
+      mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [] [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e2] at h2
+  have h3 := Run.blk (TMC.B.pushC 3 false .done : BB 6) (none, mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [] [] [])
+  have e3 : Blk.run (TMC.B.pushC 3 false .done : BB 6) (none, mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [] [] []) =
+      (none, mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e3] at h3
+  have h4 := movePairs_run (2 : Fin 6) [3] (by simp) (by simp) A.reverse [] none
+    (mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] []) (by simp [mk])
+  have e4 : (fun k => if k = (2 : Fin 6) then ([] : List Bool) else if k ∈ [(3 : Fin 6)] then
+      pairs A.reverse.reverse ++ mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] [] k
+      else mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] [] k) =
+      mk (pairs B ++ [false]) [] [] (pairs A ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e4] at h4
+  have h5 := Run.blk cont (none, mk (pairs B ++ [false]) [] [] (pairs A ++ [false]) [] [])
+  rw [cont_run A B none [] [] [] []] at h5
+  have h6 := loopZ_run stp out A B (R := [])
+  rw [show cst false = [] from rfl] at h6
+  have h7 := Run.blk (finZ fin) (some false, mk [false] [] [] [false] (cst (st stp A B (max A.length B.length)))
+    (outZ stp out A B (max A.length B.length)))
+  rw [finZ_run] at h7
+  have h8 := moveTo_run (5 : Fin 6) [1] (by simp) (by simp) (some false)
+    (mk [] [] [] [] [] ((fin (st stp A B (max A.length B.length))).reverse ++
+      outZ stp out A B (max A.length B.length)))
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 (Run.seq h4 (Run.seq h5 (Run.seq h6
+    (Run.seq h7 (Run.reto h8 ?_)))))))⟩
+  · have hl := outZ_length stp out A B hout (max A.length B.length)
+    have hf := hfin (st stp A B (max A.length B.length))
+    simp only [mk, List.length_reverse, List.length_append, Finset.sum_const, Finset.card_range,
+      smul_eq_mul] at *
+    simp at hl hf ⊢
+    omega
+  · refine Prod.ext rfl ?_
+    funext k
+    fin_cases k <;> simp [moveToS, mk, zipOut, outZ]
+
+/-- **Lockstep transducers over two `encodeNat` codes run in polynomial time.** -/
+theorem zip_polyTime {β : Type} (eb : β → List Bool) (f : ℕ × ℕ → β)
+    (hout : ∀ c x y, (out c x y).length ≤ 2) (hfin : ∀ c, (fin c).length ≤ 3)
+    (hf : ∀ p : ℕ × ℕ, eb (f p) = zipOut stp out fin (Nat.bits p.1) (Nat.bits p.2)) :
+    PEqualNP.Library.ComputableInPolyTime
+      (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+      eb f := by
+  refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (progZ stp out fin) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 30) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := progZ_run stp out fin (Nat.bits p.1) (Nat.bits p.2) hout hfin
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat] at ht ⊢
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2)).length = 2 * (Nat.bits p.2).length := length_pairs _
+    simp [pairs] at h1 h2
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, hf]
+    convert hr using 3
+    simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
+end TMC.ZipNat
+end
+
+
+-- ==== PEqualNP.TMC.Cmp
+section
+
+/-! Comparison of `encodeNat` numbers via the lockstep transducer. -/
+
+namespace TMC.Cmp
+open TMC TMC.Add TMC.ZipNat
+
+/-- Little-endian value of a bit list. -/
+def val : List Bool → ℕ
+  | [] => 0
+  | x :: t => x.toNat + 2 * val t
+
+theorem val_bits (a : ℕ) : val (Nat.bits a) = a := by
+  induction a using Nat.binaryRec with
+  | zero => rfl
+  | bit b k ih =>
+    rcases Nat.eq_zero_or_pos k with rfl | hk
+    · cases b <;> simp [Nat.bit, val]
+    · rw [Nat.bits_append_bit _ _ (by omega)]
+      cases b <;> simp [Nat.bit, val, ih] <;> (try omega)
+
+theorem val_take_lt (A : List Bool) : ∀ i, val (A.take i) < 2 ^ i := by
+  induction A with
+  | nil => intro i; simp [val]
+  | cons x t ih =>
+    intro i
+    rcases i with _ | i
+    · simp [val]
+    · simp only [List.take_succ_cons, val, pow_succ]
+      have := ih i
+      cases x <;> simp <;> omega
+
+theorem val_take_succ (A : List Bool) : ∀ i,
+    val (A.take (i + 1)) = val (A.take i) + 2 ^ i * (hd0 (A.drop i)).toNat := by
+  induction A with
+  | nil => intro i; simp [val, hd0]
+  | cons x t ih =>
+    intro i
+    rcases i with _ | i
+    · simp [val, hd0]
+    · simp only [List.take_succ_cons, List.drop_succ_cons, val, ih i, pow_succ]
+      ring
+
+theorem val_take_len (A : List Bool) (i : ℕ) (h : A.length ≤ i) : val (A.take i) = val A := by
+  rw [List.take_of_length_le h]
+
+theorem flatMap_nil' (l : List ℕ) : l.flatMap (fun _ => ([] : List Bool)) = [] := by
+  induction l <;> simp_all
+
+/-! ### `a ≤ b` -/
+
+def gtStp (c x y : Bool) : Bool := (x && !y) || (c && (x == y))
+
+theorem st_gt (A B : List Bool) : ∀ i,
+    st gtStp A B i = decide (val (B.take i) < val (A.take i)) := by
+  intro i
+  induction i with
+  | zero => simp [st]
+  | succ i ih =>
+    simp only [st, ih, val_take_succ]
+    have ha := val_take_lt A i
+    have hb := val_take_lt B i
+    generalize val (A.take i) = va at *
+    generalize val (B.take i) = vb at *
+    generalize hP : 2 ^ i = P at *
+    cases hd0 (A.drop i) <;> cases hd0 (B.drop i) <;> simp [gtStp] <;> omega
+
+theorem le_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    Computability.encodeBool (fun p => decide (p.1 ≤ p.2)) := by
+  refine zip_polyTime gtStp (fun _ _ _ => []) (fun c => [!c]) Computability.encodeBool _
+    (by simp) (by simp) (fun p => ?_)
+  simp only [zipOut, show oz gtStp (fun _ _ _ => []) (Nat.bits p.1) (Nat.bits p.2) = fun _ => [] from rfl,
+    flatMap_nil', List.nil_append, st_gt]
+  rw [val_take_len _ _ (le_max_left _ _), val_take_len _ _ (le_max_right _ _), val_bits, val_bits]
+  simp only [Computability.encodeBool, List.cons.injEq, and_true]
+  by_cases h : p.1 ≤ p.2 <;> simp [h] <;> omega
+
+/-! ### `a < b` -/
+
+def geStp (c x y : Bool) : Bool := (x && !y) || (!x && !y && c) || (x && y && c)
+
+theorem lt_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    Computability.encodeBool (fun p => decide (p.1 < p.2)) := by
+  -- a < b ↔ ¬ (b ≤ a): run `gtStp` with the roles swapped
+  refine zip_polyTime (fun c x y => gtStp c y x) (fun _ _ _ => []) (fun c => [c]) Computability.encodeBool _
+    (by simp) (by simp) (fun p => ?_)
+  have hsw : ∀ i, st (fun c x y => gtStp c y x) (Nat.bits p.1) (Nat.bits p.2) i =
+      st gtStp (Nat.bits p.2) (Nat.bits p.1) i := by
+    intro i; induction i with
+    | zero => rfl
+    | succ i ih => simp only [st, ih]
+  simp only [zipOut, show oz (fun c x y => gtStp c y x) (fun _ _ _ => []) (Nat.bits p.1) (Nat.bits p.2) =
+    fun _ => [] from rfl, flatMap_nil', List.nil_append, hsw, st_gt]
+  rw [val_take_len _ _ (le_max_right _ _), val_take_len _ _ (le_max_left _ _), val_bits, val_bits]
+  simp [Computability.encodeBool]
+
+/-! ### `a = b` -/
+
+def neStp (c x y : Bool) : Bool := c || (x != y)
+
+theorem st_ne (A B : List Bool) : ∀ i,
+    st neStp A B i = decide (val (A.take i) ≠ val (B.take i)) := by
+  intro i
+  induction i with
+  | zero => simp [st]
+  | succ i ih =>
+    simp only [st, ih, val_take_succ]
+    have ha := val_take_lt A i
+    have hb := val_take_lt B i
+    generalize val (A.take i) = va at *
+    generalize val (B.take i) = vb at *
+    generalize hP : 2 ^ i = P at *
+    cases hd0 (A.drop i) <;> cases hd0 (B.drop i) <;> simp [neStp] <;> omega
+
+theorem eq_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    Computability.encodeBool (fun p => decide (p.1 = p.2)) := by
+  refine zip_polyTime neStp (fun _ _ _ => []) (fun c => [!c]) Computability.encodeBool _
+    (by simp) (by simp) (fun p => ?_)
+  simp only [zipOut, show oz neStp (fun _ _ _ => []) (Nat.bits p.1) (Nat.bits p.2) = fun _ => [] from rfl,
+    flatMap_nil', List.nil_append, st_ne]
+  rw [val_take_len _ _ (le_max_left _ _), val_take_len _ _ (le_max_right _ _), val_bits, val_bits]
+  simp [Computability.encodeBool]
+
+end TMC.Cmp
+
+#print axioms TMC.Cmp.le_polyTime
+#print axioms TMC.Cmp.lt_polyTime
+#print axioms TMC.Cmp.eq_polyTime
+end
+
+
+-- ==== PEqualNP.TMC.ZipN
+section
+
+/-! Normalized lockstep transducers: one result bit per position, then strip high zeros
+(or clear the result).  Output is a canonical `encodeNat`. -/
+
+namespace TMC.ZipN
+open TMC Prog TMC.Add TMC.ZipNat TMC.Cmp
+
+/-! ### canonical bit lists -/
+
+def norm (R : List Bool) : List Bool := (R.reverse.dropWhile (fun b => !b)).reverse
+
+theorem val_append (L M : List Bool) : val (L ++ M) = val L + 2 ^ L.length * val M := by
+  induction L with
+  | nil => simp [val]
+  | cons x t ih => simp only [List.cons_append, val, ih, List.length_cons, pow_succ]; ring
+
+theorem val_allFalse : ∀ M : List Bool, (∀ x ∈ M, x = false) → val M = 0
+  | [], _ => rfl
+  | x :: t, h => by
+    have hx := h x (by simp)
+    have := val_allFalse t (fun y hy => h y (by simp [hy]))
+    simp [val, hx, this]
+
+theorem val_norm (R : List Bool) : val (norm R) = val R := by
+  have hsplit : R = norm R ++ (R.reverse.takeWhile (fun b => !b)).reverse := by
+    unfold norm
+    rw [← List.reverse_append, List.takeWhile_append_dropWhile, List.reverse_reverse]
+  conv_rhs => rw [hsplit]
+  have h0 : val (R.reverse.takeWhile (fun b => !b)).reverse = 0 :=
+    val_allFalse _ (fun x hx => by
+      have := List.mem_takeWhile_imp (List.mem_reverse.mp hx)
+      simpa using this)
+  rw [val_append, h0]
+  simp
+
+theorem head_dropWhile_not : ∀ l : List Bool, (l.dropWhile (fun b => !b)).head? ≠ some false
+  | [] => by simp
+  | x :: t => by
+    cases x
+    · simpa [List.dropWhile_cons] using head_dropWhile_not t
+    · simp [List.dropWhile_cons]
+
+theorem bits_val : ∀ L : List Bool, L.getLast? ≠ some false → Nat.bits (val L) = L
+  | [], _ => rfl
+  | x :: t, h => by
+    rcases t with _ | ⟨y, u⟩
+    · cases x
+      · simp at h
+      · rfl
+    · have ht : (y :: u).getLast? ≠ some false := by
+        rw [List.getLast?_cons_cons] at h; exact h
+      have ih := bits_val (y :: u) ht
+      have hne : val (y :: u) ≠ 0 := by
+        intro h0; rw [h0] at ih; simp at ih
+      have : val (x :: y :: u) = Nat.bit x (val (y :: u)) := by
+        cases x <;> simp [val, Nat.bit] <;> omega
+      rw [this, Nat.bits_append_bit _ _ (fun h0 => absurd h0 hne), ih]
+
+theorem bits_val_norm (R : List Bool) : Nat.bits (val R) = norm R := by
+  rw [← val_norm, bits_val]
+  unfold norm
+  rw [List.getLast?_reverse]
+  exact head_dropWhile_not _
+
+theorem pairs_reverse (L : List Bool) : (pairs L).reverse = L.reverse.flatMap (fun x => [x, true]) := by
+  induction L with
+  | nil => rfl
+  | cons b xs ih => simp [ih, List.flatMap_append]
+
+/-! ### the strip loop -/
+
+def stripB {n : ℕ} (a : Fin n) : BB n := TMC.B.popA a (TMC.B.popA a (TMC.B.peekA a .done))
+
+theorem strip_run {n : ℕ} (a : Fin n) : ∀ (D : List Bool) (S : BS n), S a = D.flatMap (fun x => [x, true]) →
+    ∃ v' t, t ≤ 2 * D.length + 1 ∧
+      Run (.whil (accSat (fun b => !b)) (.blk (stripB a)) : BP n) ((S a).head?, S)
+        (v', Function.update S a ((D.dropWhile (fun b => !b)).flatMap (fun x => [x, true]))) t
+  | [], S, h => ⟨_, 1, by simp, by
+      refine Run.reto (Run.whil_f (by simp [h, accSat])) ?_
+      simp only [List.flatMap_nil] at h
+      simp only [List.dropWhile_nil, List.flatMap_nil]
+      rw [← h, Function.update_eq_self]⟩
+  | true :: t, S, h => ⟨_, 1, by simp, by
+      refine Run.reto (Run.whil_f (by simp [h, accSat])) ?_
+      simp only [List.dropWhile_cons, Bool.not_true, Bool.false_eq_true, ite_false]
+      rw [← h, Function.update_eq_self]⟩
+  | false :: t, S, h => by
+      let S' := Function.update S a (t.flatMap (fun x => [x, true]))
+      obtain ⟨v', t', ht', hr⟩ := strip_run a t S' (by simp [S'])
+      refine ⟨v', 1 + t' + 1, by simp; omega, ?_⟩
+      have hb : Blk.run (stripB a) ((S a).head?, S) = ((S' a).head?, S') := by
+        simp only [stripB, TMC.B.popA, TMC.B.peekA, Blk.run, h]
+        simp [S', Function.update_idem]
+      have e : Function.update S' a ((t.dropWhile (fun b => !b)).flatMap (fun x => [x, true])) =
+          Function.update S a (((false :: t).dropWhile (fun b => !b)).flatMap (fun x => [x, true])) := by
+        simp [S', Function.update_idem, List.dropWhile_cons]
+      rw [← e]
+      exact Run.whil_t (by simp [h, accSat]) (hb ▸ Run.blk _ _) hr
+
+/-! ### the machine -/
+
+variable (stp o : Bool → Bool → Bool → Bool) (fe : Bool → List Bool) (clr : Bool → Bool)
+
+/-- per-position output: one bit, as a token. -/
+def outT : Bool → Bool → Bool → List Bool := fun c x y => [true, o c x y]
+
+/-- result bits per position. -/
+def obits (A B : List Bool) (i : ℕ) : List Bool :=
+  (List.range i).map (fun j => o (st stp A B j) (hd0 (A.drop j)) (hd0 (B.drop j)))
+
+theorem outZ_T (A B : List Bool) : ∀ i, outZ stp (outT o) A B i = (pairs (obits stp o A B i)).reverse := by
+  intro i
+  induction i with
+  | zero => rfl
+  | succ i ih =>
+    rw [outZ_succ, ih]
+    simp only [obits, List.range_succ, List.map_append, pairs_append, List.reverse_append]
+    rfl
+
+/-- the full result list before normalization. -/
+def resN (A B : List Bool) : List Bool :=
+  obits stp o A B (max A.length B.length) ++ fe (st stp A B (max A.length B.length))
+
+def preN : BP 6 :=
+  .seq (.blk (TMC.B.pushC 2 false .done)) (.seq (movePairs 0 [2]) (.seq (.blk (TMC.B.pushC 3 false .done))
+    (.seq (movePairs 2 [3]) (.seq (.blk cont) (.whil (accSat id) (.blk (bodyZ stp (outT o))))))))
+
+theorem preN_run (A B : List Bool) :
+    ∃ t, t ≤ 4 * A.length + 2 * max A.length B.length + 10 ∧
+    Run (preN stp o) (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] [])
+      (some false, mk [false] [] [] [false] (cst (st stp A B (max A.length B.length)))
+        (pairs (obits stp o A B (max A.length B.length))).reverse) t := by
+  have h1 := Run.blk (TMC.B.pushC 2 false .done : BB 6) (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] [])
+  have e1 : Blk.run (TMC.B.pushC 2 false .done : BB 6) (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] []) =
+      (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e1] at h1
+  have h2 := movePairs_run (0 : Fin 6) [2] (by simp) (by simp) A (pairs B ++ [false]) none
+    (mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] []) (by simp [mk])
+  have e2 : (fun k => if k = (0 : Fin 6) then pairs B ++ [false] else if k ∈ [(2 : Fin 6)] then
+      pairs A.reverse ++ mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] [] k
+      else mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] [] k) =
+      mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [] [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e2] at h2
+  have h3 := Run.blk (TMC.B.pushC 3 false .done : BB 6) (none, mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [] [] [])
+  have e3 : Blk.run (TMC.B.pushC 3 false .done : BB 6) (none, mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [] [] []) =
+      (none, mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e3] at h3
+  have h4 := movePairs_run (2 : Fin 6) [3] (by simp) (by simp) A.reverse [] none
+    (mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] []) (by simp [mk])
+  have e4 : (fun k => if k = (2 : Fin 6) then ([] : List Bool) else if k ∈ [(3 : Fin 6)] then
+      pairs A.reverse.reverse ++ mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] [] k
+      else mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] [] k) =
+      mk (pairs B ++ [false]) [] [] (pairs A ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e4] at h4
+  have h5 := Run.blk cont (none, mk (pairs B ++ [false]) [] [] (pairs A ++ [false]) [] [])
+  rw [cont_run A B none [] [] [] []] at h5
+  have h6 := loopZ_run stp (outT o) A B (R := [])
+  rw [show cst false = [] from rfl, outZ_T] at h6
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 (Run.seq h4 (Run.seq h5 h6))))⟩
+  simp only [mk, Finset.sum_const, Finset.card_range, smul_eq_mul] at *
+  simp
+  omega
+
+def finN : BB 6 :=
+  withCarry fun c => pushL 5 (pairs (fe c)) (TMC.B.popA 3 (TMC.B.popA 0
+    (TMC.B.pushC 1 false (.load (fun _ => some (clr c)) .done))))
+
+theorem finN_run (c : Bool) (R : List Bool) :
+    Blk.run (finN fe clr) (some false, mk [false] [] [] [false] (cst c) R) =
+      (some (clr c), mk [] [false] [] [] [] ((pairs (fe c)).reverse ++ R)) := by
+  cases c <;>
+  · simp only [finN, withCarry, TMC.B.peekA, TMC.B.popA, TMC.B.pushC, Blk.run, run_pushL, cst, mk, accSat]
+    simp
+    funext k; fin_cases k <;> simp [Function.update_apply]
+
+def cleanN : BP 6 :=
+  .ite (accSat id) (moveTo 5 [])
+    (.seq (.blk (TMC.B.peekA 5 .done)) (.whil (accSat (fun b => !b)) (.blk (stripB 5))))
+
+theorem cleanN_run (c : Bool) (R : List Bool) :
+    ∃ t v, t ≤ 4 * R.length + 4 ∧
+    Run cleanN (some c, mk [] [false] [] [] [] (pairs R).reverse)
+      (v, mk [] [false] [] [] [] (pairs (if c then [] else norm R)).reverse) t := by
+  cases c
+  · obtain ⟨v, t, ht, hr⟩ := strip_run 5 R.reverse (mk [] [false] [] [] [] (pairs R).reverse)
+      (by simp [mk, pairs_reverse])
+    have hb := Run.blk (TMC.B.peekA 5 .done : BB 6) (some false, mk [] [false] [] [] [] (pairs R).reverse)
+    have eb : Blk.run (TMC.B.peekA 5 .done : BB 6) (some false, mk [] [false] [] [] [] (pairs R).reverse) =
+        ((mk [] [false] [] [] [] (pairs R).reverse 5).head?, mk [] [false] [] [] [] (pairs R).reverse) := rfl
+    rw [eb] at hb
+    refine ⟨_, v, ?_, Run.ite_f (by simp [accSat]) (Run.seq hb (Run.reto hr ?_))⟩
+    · simp at ht ⊢; omega
+    · simp only [Bool.false_eq_true, ite_false]
+      congr 1
+      funext k; fin_cases k <;> simp [mk, norm, pairs_reverse]
+  · have h := moveTo_run (5 : Fin 6) [] (by simp) (by simp) (some true) (mk [] [false] [] [] [] (pairs R).reverse)
+    refine ⟨_, none, ?_, Run.ite_t (by simp [accSat]) (Run.reto h ?_)⟩
+    · simp [mk]; omega
+    · simp only [ite_true]
+      congr 1
+      funext k; fin_cases k <;> simp [moveToS, mk]
+
+def progN : BP 6 :=
+  .seq (preN stp o) (.seq (.blk (finN fe clr)) (.seq cleanN (moveTo 5 [1])))
+
+theorem progN_run (A B : List Bool) (hfe : ∀ c, (fe c).length ≤ 1) :
+    ∃ t, t ≤ 4 * A.length + 10 * max A.length B.length + 26 ∧
+    Run (progN stp o fe clr) (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] [])
+      (none, mk [] (pairs (if clr (st stp A B (max A.length B.length)) then [] else norm (resN stp o fe A B)) ++ [false])
+        [] [] [] []) t := by
+  obtain ⟨t1, ht1, h1⟩ := preN_run stp o A B
+  have h2 := Run.blk (finN fe clr) (some false, mk [false] [] [] [false] (cst (st stp A B (max A.length B.length)))
+    (pairs (obits stp o A B (max A.length B.length))).reverse)
+  rw [finN_run, ← List.reverse_append, ← pairs_append] at h2
+  rw [show obits stp o A B (max A.length B.length) ++ fe (st stp A B (max A.length B.length)) =
+      resN stp o fe A B from rfl] at h2
+  obtain ⟨t3, v3, ht3, h3⟩ := cleanN_run (clr (st stp A B (max A.length B.length))) (resN stp o fe A B)
+  have hlen : (resN stp o fe A B).length ≤ max A.length B.length + 1 := by
+    have := hfe (st stp A B (max A.length B.length)); simp [resN, obits]; omega
+  have hnl : (norm (resN stp o fe A B)).length ≤ (resN stp o fe A B).length := by
+    simp only [norm, List.length_reverse]
+    exact (List.length_dropWhile_le _ _).trans (by simp)
+  set Q := (if clr (st stp A B (max A.length B.length)) = true then [] else norm (resN stp o fe A B)) with hQ
+  have hQl : Q.length ≤ max A.length B.length + 1 := by
+    rw [hQ]; split_ifs
+    · simp
+    · omega
+  have h4 := moveTo_run (5 : Fin 6) [1] (by simp) (by simp) v3 (mk [] [false] [] [] [] (pairs Q).reverse)
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 (Run.reto h4 ?_)))⟩
+  · simp [mk] at ht3 ⊢
+    omega
+  · congr 1
+    funext k; fin_cases k <;> simp [moveToS, mk]
+
+/-- **Normalized lockstep transducers are polynomial-time `encodeNat` maps.** -/
+theorem zipN_polyTime (f : ℕ × ℕ → ℕ) (hfe : ∀ c, (fe c).length ≤ 1)
+    (hf : ∀ p : ℕ × ℕ, f p = if clr (st stp (Nat.bits p.1) (Nat.bits p.2)
+      (max (Nat.bits p.1).length (Nat.bits p.2).length)) then 0
+      else val (resN stp o fe (Nat.bits p.1) (Nat.bits p.2))) :
+    PEqualNP.Library.ComputableInPolyTime
+      (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+      PEqualNP.CircuitLowerBounds.encodeNat f := by
+  refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (progN stp o fe clr) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 40) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := progN_run stp o fe clr (Nat.bits p.1) (Nat.bits p.2) hfe
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat] at ht ⊢
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2)).length = 2 * (Nat.bits p.2).length := length_pairs _
+    simp [pairs] at h1 h2
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+    have hout : PEqualNP.CircuitLowerBounds.encodeNat (f p) =
+        pairs (if clr (st stp (Nat.bits p.1) (Nat.bits p.2)
+          (max (Nat.bits p.1).length (Nat.bits p.2).length)) then [] else
+          norm (resN stp o fe (Nat.bits p.1) (Nat.bits p.2))) ++ [false] := by
+      rw [hf]
+      split_ifs
+      · rfl
+      · show pairs (Nat.bits _) ++ [false] = _
+        rw [bits_val_norm]
+    rw [hout]
+    convert hr using 3
+    simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
+end TMC.ZipN
+end
+
+
+-- ==== PEqualNP.TMC.ZipSel
+section
+
+/-! Two-stream lockstep transducers with a final selection: emit one bit stream onto stack 5
+and another onto stack 2, then keep one of them (by the final state), normalize it, output it. -/
+
+namespace TMC.ZipSel
+open TMC Prog TMC.Add TMC.ZipNat TMC.Cmp TMC.ZipN
+
+variable (stp o1 o2 : Bool → Bool → Bool → Bool) (sel : Bool → Bool)
+
+def leafS (x y c : Bool) : BB 6 :=
+  pushL 5 [true, o1 c x y] (pushL 2 [true, o2 c x y]
+    (if stp c x y then TMC.B.pushC 4 true cont else cont))
+
+def bodyS : BB 6 := withTok 3 fun x => withTok 0 fun y => withCarry fun c => leafS stp o1 o2 x y c
+
+theorem leafS_run (x y c : Bool) (A B : List Bool) (s4 Q P : List Bool) (v : Option Bool)
+    (h4 : s4 = []) :
+    Blk.run (leafS stp o1 o2 x y c) (v, mk (pairs B ++ [false]) [] Q (pairs A ++ [false]) s4 P) =
+      (accOf A B, mk (pairs B ++ [false]) [] (o2 c x y :: true :: Q) (pairs A ++ [false])
+        (cst (stp c x y)) (o1 c x y :: true :: P)) := by
+  subst h4
+  simp only [leafS, run_pushL]
+  have e : Function.update (Function.update (mk (pairs B ++ [false]) [] Q (pairs A ++ [false]) [] P) 5
+      ([true, o1 c x y].reverse ++ mk (pairs B ++ [false]) [] Q (pairs A ++ [false]) [] P 5)) 2
+      ([true, o2 c x y].reverse ++ Function.update (mk (pairs B ++ [false]) [] Q (pairs A ++ [false]) [] P) 5
+        ([true, o1 c x y].reverse ++ mk (pairs B ++ [false]) [] Q (pairs A ++ [false]) [] P 5) 2) =
+      mk (pairs B ++ [false]) [] (o2 c x y :: true :: Q) (pairs A ++ [false]) [] (o1 c x y :: true :: P) := by
+    funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e]
+  cases hs : stp c x y
+  · simp only [ite_false, Bool.false_eq_true]
+    rw [cont_run]; rfl
+  · simp only [ite_true, TMC.B.pushC, Blk.run]
+    have e2 : Function.update (mk (pairs B ++ [false]) [] (o2 c x y :: true :: Q) (pairs A ++ [false]) []
+          (o1 c x y :: true :: P)) 4
+        (true :: mk (pairs B ++ [false]) [] (o2 c x y :: true :: Q) (pairs A ++ [false]) []
+          (o1 c x y :: true :: P) 4) =
+        mk (pairs B ++ [false]) [] (o2 c x y :: true :: Q) (pairs A ++ [false]) [true] (o1 c x y :: true :: P) := by
+      funext k; fin_cases k <;> simp [Function.update_apply, mk]
+    rw [e2, cont_run]; rfl
+
+theorem bodyS_run (A B : List Bool) (c : Bool) (Q P : List Bool) (h : A ≠ [] ∨ B ≠ [])
+    (v : Option Bool) :
+    Blk.run (bodyS stp o1 o2) (v, mk (pairs B ++ [false]) [] Q (pairs A ++ [false]) (cst c) P) =
+      (accOf A.tail B.tail, mk (pairs B.tail ++ [false]) [] (o2 c (hd0 A) (hd0 B) :: true :: Q)
+        (pairs A.tail ++ [false]) (cst (stp c (hd0 A) (hd0 B))) (o1 c (hd0 A) (hd0 B) :: true :: P)) := by
+  have rA : ∀ (k : Bool → BB 6) (S : BS 6) (v : Option Bool), S 3 = pairs A ++ [false] →
+      Blk.run (withTok 3 k) (v, S) = Blk.run (k (hd0 A)) (if A = [] then some false else some (hd0 A),
+        if A = [] then S else Function.update S 3 (pairs A.tail ++ [false])) := by
+    intro k S v hS
+    rcases A with _ | ⟨x, t⟩
+    · simp [withTok, TMC.B.peekA, Blk.run, hS, accSat, hd0]
+    · cases x <;> simp [withTok, TMC.B.peekA, TMC.B.popA, Blk.run, hS, accSat, hd0, Function.update_apply]
+  have rB : ∀ (k : Bool → BB 6) (S : BS 6) (v : Option Bool), S 0 = pairs B ++ [false] →
+      Blk.run (withTok 0 k) (v, S) = Blk.run (k (hd0 B)) (if B = [] then some false else some (hd0 B),
+        if B = [] then S else Function.update S 0 (pairs B.tail ++ [false])) := by
+    intro k S v hS
+    rcases B with _ | ⟨y, u⟩
+    · simp [withTok, TMC.B.peekA, Blk.run, hS, accSat, hd0]
+    · cases y <;> simp [withTok, TMC.B.peekA, TMC.B.popA, Blk.run, hS, accSat, hd0, Function.update_apply]
+  have rC : ∀ (k : Bool → BB 6) (S : BS 6) (v : Option Bool), S 4 = cst c →
+      Blk.run (withCarry k) (v, S) = Blk.run (k c) (if c then some true else none,
+        Function.update S 4 []) := by
+    intro k S v hS
+    cases c
+    · simp [withCarry, TMC.B.peekA, Blk.run, hS, accSat, cst]
+      congr 2; funext k; by_cases hk : k = 4
+      · subst hk; simp [hS, cst]
+      · simp [Function.update_apply, hk]
+    · simp [withCarry, TMC.B.peekA, TMC.B.popA, Blk.run, hS, accSat, cst]
+  simp only [bodyS]
+  rw [rA _ _ _ (by simp [mk])]
+  rw [rB _ _ _ (by split_ifs <;> simp [mk, Function.update_apply])]
+  rw [rC _ _ _ (by split_ifs <;> simp [mk, Function.update_apply])]
+  have hstk : Function.update
+      (if B = [] then
+        (if A = [] then mk (pairs B ++ [false]) [] Q (pairs A ++ [false]) (cst c) P
+          else Function.update (mk (pairs B ++ [false]) [] Q (pairs A ++ [false]) (cst c) P) 3
+            (pairs A.tail ++ [false]))
+        else Function.update
+          (if A = [] then mk (pairs B ++ [false]) [] Q (pairs A ++ [false]) (cst c) P
+            else Function.update (mk (pairs B ++ [false]) [] Q (pairs A ++ [false]) (cst c) P) 3
+              (pairs A.tail ++ [false])) 0 (pairs B.tail ++ [false])) 4 [] =
+      mk (pairs B.tail ++ [false]) [] Q (pairs A.tail ++ [false]) [] P := by
+    funext k
+    by_cases hA : A = [] <;> by_cases hB : B = [] <;> fin_cases k <;>
+      simp [mk, Function.update_apply, hA, hB]
+  rw [hstk, leafS_run stp o1 o2 _ _ _ A.tail B.tail [] Q P _ rfl]
+
+theorem obits_succ' (o : Bool → Bool → Bool → Bool) (A B : List Bool) (i : ℕ) :
+    (pairs (obits stp o A B (i + 1))).reverse =
+      o (st stp A B i) (hd0 (A.drop i)) (hd0 (B.drop i)) :: true :: (pairs (obits stp o A B i)).reverse := by
+  simp [obits, List.range_succ, pairs_append]
+
+theorem loopS_run (A B : List Bool) :
+    Run (.whil (accSat id) (.blk (bodyS stp o1 o2)) : BP 6)
+      (accOf A B, mk (pairs B ++ [false]) [] [] (pairs A ++ [false]) (cst false) [])
+      (some false, mk [false] [] (pairs (obits stp o2 A B (max A.length B.length))).reverse [false]
+        (cst (st stp A B (max A.length B.length)))
+        (pairs (obits stp o1 A B (max A.length B.length))).reverse)
+      ((∑ i ∈ Finset.range (max A.length B.length), (1 + 1)) + 1) := by
+  let N := max A.length B.length
+  let F : ℕ → Option Bool × BS 6 := fun i =>
+    (accOf (A.drop i) (B.drop i), mk (pairs (B.drop i) ++ [false]) [] (pairs (obits stp o2 A B i)).reverse
+      (pairs (A.drop i) ++ [false]) (cst (st stp A B i)) (pairs (obits stp o1 A B i)).reverse)
+  have key := Run.whil_iter (c := accSat id) (body := .blk (bodyS stp o1 o2)) N F (fun _ => 1)
+    (fun i hi => by
+      have hne : A.drop i ≠ [] ∨ B.drop i ≠ [] := by
+        by_cases hA : i < A.length
+        · left; simp; omega
+        · right; simp; omega
+      have h' : i < A.length ∨ i < B.length := by simp only [N] at hi; omega
+      refine ⟨by simp [F, accOf, accSat, h'], ?_⟩
+      refine Run.reto (Run.blk _ (F i)) ?_
+      simp only [F]
+      rw [bodyS_run _ _ _ _ _ _ _ _ hne, List.tail_drop, List.tail_drop, obits_succ', obits_succ']
+      rfl)
+    (by simp [F, N, accOf, accSat])
+  have h0 : F 0 = (accOf A B, mk (pairs B ++ [false]) [] [] (pairs A ++ [false]) (cst false) []) := by
+    simp [F, st, obits]
+  rw [← h0]
+  refine Run.reto key ?_
+  have hA : A.drop N = [] := List.drop_eq_nil_of_le (le_max_left _ _)
+  have hB : B.drop N = [] := List.drop_eq_nil_of_le (le_max_right _ _)
+  simp only [F, hA, hB]
+  exact Prod.ext (by simp [accOf]) (by simp [N])
+
+/-- keep stream `a`, discard stream `b`, normalize `a` and move it to the output. -/
+def pick (a b : Fin 6) : BP 6 :=
+  .seq (moveTo b []) (.seq (.blk (TMC.B.peekA a .done))
+    (.seq (.whil (accSat (fun b => !b)) (.blk (stripB a))) (moveTo a [1])))
+
+theorem pick_run (a b : Fin 6) (hab : a ≠ b) (ha1 : a ≠ 1) (hb1 : b ≠ 1) (R : List Bool) (v : Option Bool)
+    (S : BS 6) (hSa : S a = (pairs R).reverse) (hS1 : S 1 = [false])
+    (hz : ∀ k, k ≠ a → k ≠ b → k ≠ 1 → S k = []) :
+    ∃ t, t ≤ 2 * (S b).length + 6 * R.length + 6 ∧
+      Run (pick a b) (v, S) (none, fun k => if k = 1 then pairs (norm R) ++ [false] else []) t := by
+  have h1 := moveTo_run b [] (by simp) (by simp) v S
+  let S1 := moveToS b [] S
+  have hS1a : S1 a = (pairs R).reverse := by simp [S1, moveToS, hab, hSa]
+  have h2 := Run.blk (TMC.B.peekA a .done : BB 6) (none, S1)
+  have e2 : Blk.run (TMC.B.peekA a .done : BB 6) (none, S1) = ((S1 a).head?, S1) := rfl
+  rw [e2] at h2
+  obtain ⟨v3, t3, ht3, h3⟩ := strip_run a R.reverse S1 (by rw [hS1a, pairs_reverse])
+  have hnorm : (R.reverse.dropWhile (fun b => !b)).flatMap (fun x => [x, true]) = (pairs (norm R)).reverse := by
+    rw [pairs_reverse]; unfold ZipN.norm; rw [List.reverse_reverse]
+  rw [hnorm] at h3
+  have h4 := moveTo_run a [1] (by simp [ha1]) (by simp) v3 (Function.update S1 a (pairs (norm R)).reverse)
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 (Run.reto h4 ?_)))⟩
+  · have hnl : (norm R).length ≤ R.length := by
+      simp only [ZipN.norm, List.length_reverse]
+      exact (List.length_dropWhile_le _ _).trans (by simp)
+    simp at ht3 ⊢
+    omega
+  · congr 1
+    funext k
+    by_cases hk1 : k = 1
+    · subst hk1
+      simp [moveToS, Ne.symm ha1, S1, Ne.symm hb1, hS1, Function.update_apply]
+    · by_cases hka : k = a
+      · subst hka; simp [moveToS, hk1]
+      · by_cases hkb : k = b
+        · subst hkb; simp [moveToS, hk1, hka, S1, Function.update_apply]
+        · simp [moveToS, hk1, hka, hkb, S1, Function.update_apply, hz k hka hkb hk1]
+
+def preS : BP 6 :=
+  .seq (.blk (TMC.B.pushC 2 false .done)) (.seq (movePairs 0 [2]) (.seq (.blk (TMC.B.pushC 3 false .done))
+    (.seq (movePairs 2 [3]) (.seq (.blk cont) (.whil (accSat id) (.blk (bodyS stp o1 o2)))))))
+
+theorem preS_run (A B : List Bool) :
+    ∃ t, t ≤ 4 * A.length + 2 * max A.length B.length + 10 ∧
+    Run (preS stp o1 o2) (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] [])
+      (some false, mk [false] [] (pairs (obits stp o2 A B (max A.length B.length))).reverse [false]
+        (cst (st stp A B (max A.length B.length)))
+        (pairs (obits stp o1 A B (max A.length B.length))).reverse) t := by
+  have h1 := Run.blk (TMC.B.pushC 2 false .done : BB 6) (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] [])
+  have e1 : Blk.run (TMC.B.pushC 2 false .done : BB 6) (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] []) =
+      (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e1] at h1
+  have h2 := movePairs_run (0 : Fin 6) [2] (by simp) (by simp) A (pairs B ++ [false]) none
+    (mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] []) (by simp [mk])
+  have e2 : (fun k => if k = (0 : Fin 6) then pairs B ++ [false] else if k ∈ [(2 : Fin 6)] then
+      pairs A.reverse ++ mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] [] k
+      else mk (pairs A ++ false :: (pairs B ++ [false])) [] [false] [] [] [] k) =
+      mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [] [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e2] at h2
+  have h3 := Run.blk (TMC.B.pushC 3 false .done : BB 6) (none, mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [] [] [])
+  have e3 : Blk.run (TMC.B.pushC 3 false .done : BB 6) (none, mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [] [] []) =
+      (none, mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e3] at h3
+  have h4 := movePairs_run (2 : Fin 6) [3] (by simp) (by simp) A.reverse [] none
+    (mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] []) (by simp [mk])
+  have e4 : (fun k => if k = (2 : Fin 6) then ([] : List Bool) else if k ∈ [(3 : Fin 6)] then
+      pairs A.reverse.reverse ++ mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] [] k
+      else mk (pairs B ++ [false]) [] (pairs A.reverse ++ [false]) [false] [] [] k) =
+      mk (pairs B ++ [false]) [] [] (pairs A ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e4] at h4
+  have h5 := Run.blk cont (none, mk (pairs B ++ [false]) [] [] (pairs A ++ [false]) [] [])
+  rw [cont_run A B none [] [] [] []] at h5
+  have h6 := loopS_run stp o1 o2 A B
+  rw [show cst false = [] from rfl] at h6
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 (Run.seq h4 (Run.seq h5 h6))))⟩
+  simp only [mk, Finset.sum_const, Finset.card_range, smul_eq_mul] at *
+  simp
+  omega
+
+def finS : BB 6 :=
+  withCarry fun c => TMC.B.popA 3 (TMC.B.popA 0
+    (TMC.B.pushC 1 false (.load (fun _ => some (sel c)) .done)))
+
+theorem finS_run (c : Bool) (Q P : List Bool) :
+    Blk.run (finS sel) (some false, mk [false] [] Q [false] (cst c) P) =
+      (some (sel c), mk [] [false] Q [] [] P) := by
+  cases c <;>
+  · simp only [finS, withCarry, TMC.B.peekA, TMC.B.popA, TMC.B.pushC, Blk.run, cst, mk, accSat]
+    simp
+    funext k; fin_cases k <;> simp [Function.update_apply]
+
+def progS : BP 6 :=
+  .seq (preS stp o1 o2) (.seq (.blk (finS sel)) (.ite (accSat id) (pick 5 2) (pick 2 5)))
+
+theorem progS_run (A B : List Bool) :
+    ∃ t, t ≤ 4 * A.length + 12 * max A.length B.length + 20 ∧
+    Run (progS stp o1 o2 sel) (none, mk (pairs A ++ false :: (pairs B ++ [false])) [] [] [] [] [])
+      (none, mk [] (pairs (norm (if sel (st stp A B (max A.length B.length))
+        then obits stp o1 A B (max A.length B.length) else obits stp o2 A B (max A.length B.length))) ++ [false])
+        [] [] [] []) t := by
+  obtain ⟨t1, ht1, h1⟩ := preS_run stp o1 o2 A B
+  have h2 := Run.blk (finS sel) (some false, mk [false] [] (pairs (obits stp o2 A B (max A.length B.length))).reverse
+    [false] (cst (st stp A B (max A.length B.length))) (pairs (obits stp o1 A B (max A.length B.length))).reverse)
+  rw [finS_run] at h2
+  have hl1 : (obits stp o1 A B (max A.length B.length)).length = max A.length B.length := by simp [obits]
+  have hl2 : (obits stp o2 A B (max A.length B.length)).length = max A.length B.length := by simp [obits]
+  cases hc : sel (st stp A B (max A.length B.length))
+  · rw [hc] at h2
+    obtain ⟨t3, ht3, h3⟩ := pick_run 2 5 (by decide) (by decide) (by decide)
+      (obits stp o2 A B (max A.length B.length)) (some false)
+      (mk [] [false] (pairs (obits stp o2 A B (max A.length B.length))).reverse [] []
+        (pairs (obits stp o1 A B (max A.length B.length))).reverse) (by simp [mk]) (by simp [mk])
+      (fun k h1 h2 h3 => by fin_cases k <;> simp_all [mk])
+    refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.ite_f (by simp [accSat]) (Run.reto h3 ?_)))⟩
+    · simp [mk] at ht3 ⊢; omega
+    · simp only [Bool.false_eq_true, ite_false]
+      congr 1; funext k; fin_cases k <;> simp [mk] <;> rfl
+  · rw [hc] at h2
+    obtain ⟨t3, ht3, h3⟩ := pick_run 5 2 (by decide) (by decide) (by decide)
+      (obits stp o1 A B (max A.length B.length)) (some true)
+      (mk [] [false] (pairs (obits stp o2 A B (max A.length B.length))).reverse [] []
+        (pairs (obits stp o1 A B (max A.length B.length))).reverse) (by simp [mk]) (by simp [mk])
+      (fun k h1 h2 h3 => by fin_cases k <;> simp_all [mk])
+    refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.ite_t (by simp [accSat]) (Run.reto h3 ?_)))⟩
+    · simp [mk] at ht3 ⊢; omega
+    · simp only [ite_true]
+      congr 1; funext k; fin_cases k <;> simp [mk] <;> rfl
+
+/-- **Two-stream select transducers are polynomial-time `encodeNat` maps.** -/
+theorem zipSel_polyTime (f : ℕ × ℕ → ℕ)
+    (hf : ∀ p : ℕ × ℕ, f p =
+      if sel (st stp (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length))
+      then val (obits stp o1 (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length))
+      else val (obits stp o2 (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length))) :
+    PEqualNP.Library.ComputableInPolyTime
+      (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+      PEqualNP.CircuitLowerBounds.encodeNat f := by
+  refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (progS stp o1 o2 sel) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 40) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := progS_run stp o1 o2 sel (Nat.bits p.1) (Nat.bits p.2)
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat] at ht ⊢
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2)).length = 2 * (Nat.bits p.2).length := length_pairs _
+    simp [pairs] at h1 h2
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+    have hout : ∀ R, PEqualNP.CircuitLowerBounds.encodeNat (val R) = pairs (norm R) ++ [false] := by
+      intro R; show pairs (Nat.bits _) ++ [false] = _; rw [bits_val_norm]
+    rw [hf]
+    split_ifs with hs
+    · rw [hout]; convert hr using 3 <;> simp [hs, PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+    · rw [hout]; convert hr using 3 <;> simp [hs, PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
+end TMC.ZipSel
+end
+
+
+-- ==== PEqualNP.TMC.Sub
+section
+
+/-! Truncated subtraction `a - b` on `encodeNat`, and bitwise OR. -/
+
+namespace TMC.Sub
+open TMC TMC.Add TMC.ZipNat TMC.Cmp TMC.ZipN
+
+def bor (c x y : Bool) : Bool := (!x && y) || ((x == y) && c)
+def dif (c x y : Bool) : Bool := xor (xor x y) c
+
+theorem val_obits_succ (stp o : Bool → Bool → Bool → Bool) (A B : List Bool) (i : ℕ) :
+    val (obits stp o A B (i + 1)) = val (obits stp o A B i) +
+      2 ^ i * (o (st stp A B i) (hd0 (A.drop i)) (hd0 (B.drop i))).toNat := by
+  simp only [obits, List.range_succ, List.map_append, List.map_cons, List.map_nil, val_append,
+    List.length_map, List.length_range, val]
+  ring
+
+theorem val_obits_lt (stp o : Bool → Bool → Bool → Bool) (A B : List Bool) :
+    ∀ i, val (obits stp o A B i) < 2 ^ i := by
+  intro i
+  induction i with
+  | zero => simp [obits, val]
+  | succ i ih =>
+    rw [val_obits_succ, pow_succ]
+    cases (o (st stp A B i) (hd0 (A.drop i)) (hd0 (B.drop i))) <;> simp <;> omega
+
+theorem sub_inv (A B : List Bool) : ∀ i,
+    val (A.take i) + 2 ^ i * (st bor A B i).toNat = val (B.take i) + val (obits bor dif A B i) := by
+  intro i
+  induction i with
+  | zero => simp [st, obits, val]
+  | succ i ih =>
+    simp only [st, val_take_succ, val_obits_succ, pow_succ]
+    generalize val (A.take i) = va at *
+    generalize val (B.take i) = vb at *
+    generalize val (obits bor dif A B i) = vo at *
+    generalize 2 ^ i = P at *
+    cases h : st bor A B i <;> rw [h] at ih <;>
+      cases hd0 (A.drop i) <;> cases hd0 (B.drop i) <;> simp [bor, dif] at ih ⊢ <;> omega
+
+theorem sub_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    PEqualNP.CircuitLowerBounds.encodeNat (fun p => p.1 - p.2) := by
+  refine zipN_polyTime bor dif (fun _ => []) id _ (by simp) (fun p => ?_)
+  have hi := sub_inv (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length)
+  have hl := val_obits_lt bor dif (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length)
+  rw [val_take_len _ _ (le_max_left _ _), val_take_len _ _ (le_max_right _ _), val_bits, val_bits] at hi
+  simp only [resN, List.append_nil, id]
+  generalize val (obits bor dif (Nat.bits p.1) (Nat.bits p.2) _) = vo at *
+  generalize 2 ^ _ = P at *
+  cases h : st bor (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length) <;>
+    simp [h] at hi ⊢ <;> omega
+
+end TMC.Sub
+
+#print axioms TMC.Sub.sub_polyTime
+end
+
+
+-- ==== PEqualNP.TMC.MaxMin
+section
+
+/-! `max` and `min` on `encodeNat`. -/
+
+namespace TMC.MaxMin
+open TMC TMC.Add TMC.ZipNat TMC.Cmp TMC.ZipN TMC.ZipSel TMC.Sub
+
+theorem val_obits_fst (stp : Bool → Bool → Bool → Bool) (A B : List Bool) : ∀ i,
+    val (obits stp (fun _ x _ => x) A B i) = val (A.take i) := by
+  intro i; induction i with
+  | zero => simp [obits, val]
+  | succ i ih => rw [val_obits_succ, val_take_succ, ih]
+
+theorem val_obits_snd (stp : Bool → Bool → Bool → Bool) (A B : List Bool) : ∀ i,
+    val (obits stp (fun _ _ y => y) A B i) = val (B.take i) := by
+  intro i; induction i with
+  | zero => simp [obits, val]
+  | succ i ih => rw [val_obits_succ, val_take_succ, ih]
+
+theorem max_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    PEqualNP.CircuitLowerBounds.encodeNat (fun p => max p.1 p.2) := by
+  refine zipSel_polyTime gtStp (fun _ x _ => x) (fun _ _ y => y) id _ (fun p => ?_)
+  rw [val_obits_fst, val_obits_snd, st_gt, val_take_len _ _ (le_max_left _ _),
+    val_take_len _ _ (le_max_right _ _), val_bits, val_bits]
+  by_cases h : p.2 < p.1 <;> simp [h] <;> omega
+
+theorem min_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    PEqualNP.CircuitLowerBounds.encodeNat (fun p => min p.1 p.2) := by
+  refine zipSel_polyTime gtStp (fun _ _ y => y) (fun _ x _ => x) id _ (fun p => ?_)
+  rw [val_obits_fst, val_obits_snd, st_gt, val_take_len _ _ (le_max_left _ _),
+    val_take_len _ _ (le_max_right _ _), val_bits, val_bits]
+  by_cases h : p.2 < p.1 <;> simp [h] <;> omega
+
+end TMC.MaxMin
+
+#print axioms TMC.MaxMin.max_polyTime
+#print axioms TMC.MaxMin.min_polyTime
+end
+
+
+-- ==== PEqualNP.TMC.MulMath
+section
+
+/-! Arithmetic facts for binary shift-and-add multiplication. -/
+
+namespace TMC.MulMath
+open TMC TMC.AddBits TMC.Add TMC.Cmp TMC.ZipN
+
+theorem val_addc : ∀ (c : Bool) (X Y : List Bool), val (addc c X Y) = val X + val Y + c.toNat
+  | c, [], [] => by cases c <;> simp [addc, val]
+  | c, x :: t, [] => by
+    have := val_addc (x && c) t []
+    simp only [addc, val] at this ⊢
+    cases x <;> cases c <;> simp at this ⊢ <;> omega
+  | c, [], y :: u => by
+    have := val_addc (y && c) [] u
+    simp only [addc, val] at this ⊢
+    cases y <;> cases c <;> simp at this ⊢ <;> omega
+  | c, x :: t, y :: u => by
+    have := val_addc ((x && y) || (c && (x != y))) t u
+    simp only [addc, val] at this ⊢
+    cases x <;> cases y <;> cases c <;> simp at this ⊢ <;> omega
+
+theorem length_addc : ∀ (c : Bool) (X Y : List Bool), (addc c X Y).length ≤ max X.length Y.length + 1
+  | c, [], [] => by cases c <;> simp [addc]
+  | c, x :: t, [] => by
+    have := length_addc (x && c) t []
+    simp only [addc, List.length_cons, List.length_nil] at this ⊢; omega
+  | c, [], y :: u => by
+    have := length_addc (y && c) [] u
+    simp only [addc, List.length_cons, List.length_nil] at this ⊢; omega
+  | c, x :: t, y :: u => by
+    have := length_addc ((x && y) || (c && (x != y))) t u
+    simp only [addc, List.length_cons] at this ⊢; omega
+
+/-- shifted multiplicand after `i` rounds -/
+def Bs (B : List Bool) (i : ℕ) : List Bool := List.replicate i false ++ B
+
+/-- partial product after `i` rounds -/
+def Ps (A B : List Bool) : ℕ → List Bool
+  | 0 => []
+  | i + 1 => if hd0 (A.drop i) then addc false (Ps A B i) (Bs B i) else Ps A B i
+
+theorem val_Bs (B : List Bool) (i : ℕ) : val (Bs B i) = 2 ^ i * val B := by
+  induction i with
+  | zero => simp [Bs]
+  | succ i ih =>
+    simp only [Bs, List.replicate_succ, List.cons_append, val, Bool.toNat_false, zero_add] at ih ⊢
+    rw [ih, pow_succ]; ring
+
+theorem length_Bs (B : List Bool) (i : ℕ) : (Bs B i).length = i + B.length := by simp [Bs]
+
+theorem val_Ps (A B : List Bool) : ∀ i, val (Ps A B i) = val (A.take i) * val B := by
+  intro i
+  induction i with
+  | zero => simp [Ps, val]
+  | succ i ih =>
+    rw [val_take_succ]
+    cases h : hd0 (A.drop i)
+    · simp [Ps, h, ih]
+    · simp [Ps, h, val_addc, ih, val_Bs]; ring
+
+theorem length_Ps (A B : List Bool) : ∀ i, (Ps A B i).length ≤ i + B.length := by
+  intro i
+  induction i with
+  | zero => simp [Ps]
+  | succ i ih =>
+    simp only [Ps]
+    split_ifs
+    · have := length_addc false (Ps A B i) (Bs B i)
+      rw [length_Bs] at this
+      omega
+    · omega
+
+end TMC.MulMath
+end
+
+
+-- ==== PEqualNP.TMC.MulPass
+section
+
+/-! The inner pass of multiplication, on 8 stacks: `P := P + Q`, with `P` on stack 5, `Q` on
+stack 0 (saved to stack 6), result written reversed to stack 7, carry on stack 4. -/
+
+namespace TMC.MulPass
+open TMC Prog TMC.AddBits TMC.Add TMC.Cmp TMC.ZipN TMC.MulMath
+
+def wTok (a : Fin 8) (k : Bool → BB 8) : BB 8 :=
+  TMC.B.peekA a (.branch (accSat id) (TMC.B.popA a (TMC.B.popA a (.branch (accSat id) (k true) (k false))))
+    (k false))
+
+def cTok (a d : Fin 8) (k : Bool → BB 8) : BB 8 :=
+  TMC.B.peekA a (.branch (accSat id) (TMC.B.popA a (TMC.B.popA a (TMC.B.pushC d true (TMC.B.pushA d
+    (.branch (accSat id) (k true) (k false)))))) (k false))
+
+def wCar (k : Bool → BB 8) : BB 8 :=
+  TMC.B.peekA 4 (.branch (accSat id) (TMC.B.popA 4 (k true)) (k false))
+
+def cont8 : BB 8 := TMC.B.peekA 5 (.branch (accSat id) .done (TMC.B.peekA 0 .done))
+
+def leafM (x y c : Bool) : BB 8 :=
+  TMC.B.pushC 7 true (TMC.B.pushC 7 (sbit x y c) (if maj x y c then TMC.B.pushC 4 true cont8 else cont8))
+
+def bodyM : BB 8 := wTok 5 fun x => cTok 0 6 fun y => wCar fun c => leafM x y c
+
+theorem cont8_run (P Q R : List Bool) (v : Option Bool) (S : BS 8)
+    (h5 : S 5 = pairs P ++ [false]) (h0 : S 0 = pairs Q ++ false :: R) :
+    Blk.run cont8 (v, S) = (accOf P Q, S) := by
+  rcases P with _ | ⟨x, t⟩ <;> rcases Q with _ | ⟨y, u⟩ <;>
+    simp [cont8, Blk.run, TMC.B.peekA, accSat, accOf, h5, h0]
+
+/-- the stacks after one pass step -/
+def stepS (P Q R : List Bool) (c : Bool) (S : BS 8) : BS 8 := fun k =>
+  if k = 5 then pairs P.tail ++ [false]
+  else if k = 0 then pairs Q.tail ++ false :: R
+  else if k = 4 then cst (maj (hd0 P) (hd0 Q) c)
+  else if k = 6 then (if Q = [] then [] else [hd0 Q, true]) ++ S 6
+  else if k = 7 then sbit (hd0 P) (hd0 Q) c :: true :: S 7
+  else S k
+
+theorem bodyM_run (P Q R : List Bool) (c : Bool) (v : Option Bool) (S : BS 8)
+    (h5 : S 5 = pairs P ++ [false]) (h0 : S 0 = pairs Q ++ false :: R) (h4 : S 4 = cst c)
+    (hne : P ≠ [] ∨ Q ≠ []) :
+    Blk.run bodyM (v, S) = (accOf P.tail Q.tail, stepS P Q R c S) := by
+  rcases P with _ | ⟨x, t⟩ <;> rcases Q with _ | ⟨y, u⟩
+  · simp at hne
+  all_goals
+    cases c <;> (try cases x) <;> (try cases y) <;>
+    simp [bodyM, wTok, cTok, wCar, leafM, TMC.B.peekA, TMC.B.popA, TMC.B.pushC, TMC.B.pushA, Blk.run,
+      h5, h0, h4, accSat, cst, sbit, maj, hd0, Function.update_apply] <;>
+    (first
+      | rw [cont8_run t u R _ _ (by simp [Function.update_apply, h5, h0]) (by simp [Function.update_apply, h5, h0])]
+      | rw [cont8_run [] u R _ _ (by simp [Function.update_apply, h5, h0]) (by simp [Function.update_apply, h5, h0])]
+      | rw [cont8_run t [] R _ _ (by simp [Function.update_apply, h5, h0]) (by simp [Function.update_apply, h5, h0])]) <;>
+    (try (refine Prod.ext rfl ?_)) <;>
+    (try (funext k; fin_cases k <;> simp [stepS, Function.update_apply, h0, h4, h5, cst, hd0, sbit, maj]))
+
+/-- the stacks after `j` pass steps -/
+def passS (P Q R : List Bool) (S : BS 8) (j : ℕ) : BS 8 := fun k =>
+  if k = 5 then pairs (P.drop j) ++ [false]
+  else if k = 0 then pairs (Q.drop j) ++ false :: R
+  else if k = 4 then cst (cs false P Q j)
+  else if k = 6 then (pairs (Q.take j)).reverse ++ S 6
+  else if k = 7 then (pairs ((List.range j).map (ob false P Q))).reverse ++ S 7
+  else S k
+
+theorem take_succ_rev (Q : List Bool) (j : ℕ) :
+    (if Q.length ≤ j then [] else [hd0 (Q.drop j), true]) ++ (pairs (Q.take j)).reverse =
+      (pairs (Q.take (j + 1))).reverse := by
+  by_cases h : Q.length ≤ j
+  · rw [if_pos h, List.take_of_length_le h, List.take_of_length_le (by omega)]; rfl
+  · rw [if_neg h]
+    have hj : j < Q.length := by omega
+    rw [List.take_succ, List.getElem?_eq_getElem hj, Option.toList_some, pairs_append]
+    have : hd0 (Q.drop j) = Q[j] := by
+      rw [hd0, List.headD_eq_head?_getD, List.head?_drop, List.getElem?_eq_getElem hj]; rfl
+    simp [this]
+
+theorem passS_succ (P Q R : List Bool) (S : BS 8) (j : ℕ) :
+    stepS (P.drop j) (Q.drop j) R (cs false P Q j) (passS P Q R S j) = passS P Q R S (j + 1) := by
+  funext k
+  fin_cases k <;> simp only [stepS, passS] <;> simp [List.tail_drop, cs]
+  · rw [← List.append_assoc, take_succ_rev]
+  · simp [List.range_succ, pairs_append, ob]
+
+theorem passLoop_run (P Q R : List Bool) (S : BS 8)
+    (h5 : S 5 = pairs P ++ [false]) (h0 : S 0 = pairs Q ++ false :: R) (h4 : S 4 = []) :
+    Run (.whil (accSat id) (.blk bodyM) : BP 8) (accOf P Q, S)
+      (some false, passS P Q R S (max P.length Q.length))
+      ((∑ i ∈ Finset.range (max P.length Q.length), (1 + 1)) + 1) := by
+  let N := max P.length Q.length
+  let F : ℕ → Option Bool × BS 8 := fun j => (accOf (P.drop j) (Q.drop j), passS P Q R S j)
+  have key := Run.whil_iter (c := accSat id) (body := .blk bodyM) N F (fun _ => 1)
+    (fun j hj => by
+      have hne : P.drop j ≠ [] ∨ Q.drop j ≠ [] := by
+        by_cases hP : j < P.length
+        · left; simp; omega
+        · right; simp; omega
+      have h' : j < P.length ∨ j < Q.length := by simp only [N] at hj; omega
+      refine ⟨by simp [F, accOf, accSat, h'], ?_⟩
+      refine Run.reto (Run.blk _ (F j)) ?_
+      simp only [F]
+      rw [bodyM_run (P.drop j) (Q.drop j) R (cs false P Q j) _ _ (by simp [passS]) (by simp [passS])
+        (by simp [passS]) hne, List.tail_drop, List.tail_drop, passS_succ])
+    (by simp [F, N, accOf, accSat])
+  have h0' : F 0 = (accOf P Q, S) := by
+    simp only [F, List.drop_zero]
+    congr 1
+    funext k
+    fin_cases k <;> simp [passS, h5, h0, h4, cs, cst]
+  rw [← h0']
+  refine Run.reto key ?_
+  have hP : P.drop N = [] := List.drop_eq_nil_of_le (le_max_left _ _)
+  have hQ : Q.drop N = [] := List.drop_eq_nil_of_le (le_max_right _ _)
+  simp only [F, hP, hQ]
+  rfl
+
+def flush : BB 8 := wCar fun c => if c then TMC.B.pushC 7 true (TMC.B.pushC 7 true .done) else .done
+
+def addP : BP 8 :=
+  .seq (.blk cont8) (.seq (.whil (accSat id) (.blk bodyM)) (.seq (.blk flush)
+    (.seq (moveTo 7 [5]) (moveTo 6 [0]))))
+
+theorem addP_run (P Q R : List Bool) (v : Option Bool) (S : BS 8)
+    (h5 : S 5 = pairs P ++ [false]) (h0 : S 0 = pairs Q ++ false :: R) (h4 : S 4 = [])
+    (h6 : S 6 = []) (h7 : S 7 = []) :
+    ∃ t, t ≤ 10 * max P.length Q.length + 12 ∧
+      Run addP (v, S) (none, Function.update S 5 (pairs (addc false P Q) ++ [false])) t := by
+  let N := max P.length Q.length
+  have h1 := Run.blk cont8 (v, S)
+  rw [cont8_run P Q R v S h5 h0] at h1
+  have h2 := passLoop_run P Q R S h5 h0 h4
+  have hP : P.drop N = [] := List.drop_eq_nil_of_le (le_max_left _ _)
+  have hQ : Q.drop N = [] := List.drop_eq_nil_of_le (le_max_right _ _)
+  have hQt : Q.take N = Q := List.take_of_length_le (le_max_right _ _)
+  have hadd := addc_prefix false P Q N le_rfl
+  rw [hP, hQ] at hadd
+  -- flush
+  have h3 := Run.blk flush (some false, passS P Q R S N)
+  have e3 : Blk.run flush (some false, passS P Q R S N) =
+      (if cs false P Q N then some true else none,
+        fun k => if k = 4 then [] else if k = 7 then (pairs (addc false P Q)).reverse
+          else passS P Q R S N k) := by
+    rw [hadd]
+    cases hc : cs false P Q N
+    · simp only [flush, wCar, TMC.B.peekA, Blk.run]
+      simp [passS, hc, cst, accSat, Blk.run]
+      funext k; fin_cases k <;> simp [passS, hc, cst, h7, addc, pairs_append]
+    · simp only [flush, wCar, TMC.B.peekA, TMC.B.popA, TMC.B.pushC, Blk.run]
+      simp [passS, hc, cst, accSat, Blk.run]
+      funext k; fin_cases k <;> simp [passS, hc, cst, h7, addc, pairs_append, Function.update_apply]
+  rw [e3] at h3
+  set S3 : BS 8 := fun k => if k = 4 then [] else if k = 7 then (pairs (addc false P Q)).reverse
+          else passS P Q R S N k with hS3
+  have h4' := moveTo_run (7 : Fin 8) [5] (by decide) (by simp) (if cs false P Q N then some true else none) S3
+  set S4 := moveToS (7 : Fin 8) [5] S3 with hS4
+  have h5' := moveTo_run (6 : Fin 8) [0] (by decide) (by simp) none S4
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 (Run.seq h4' (Run.reto h5' ?_))))⟩
+  · have hl := length_addc false P Q
+    simp [hS4, hS3, moveToS, passS, hQt, h6] at *
+    omega
+  · congr 1
+    funext k
+    fin_cases k <;> simp [hS4, hS3, moveToS, passS, hQt, hP, hQ, h0, h4, h6, h7, cst,
+      Function.update_apply] <;> simp [hc, cst]
+
+end TMC.MulPass
+end
+
+
+-- ==== PEqualNP.TMC.Mul
+section
+
+/-! Binary multiplication on `encodeNat`, by shift-and-add (quadratic time). -/
+
+namespace TMC.Mul
+open TMC Prog TMC.AddBits TMC.Add TMC.Cmp TMC.ZipN TMC.MulMath TMC.MulPass
+
+def mk8 (s0 s1 s2 s3 s4 s5 s6 s7 : List Bool) : BS 8 := ![s0, s1, s2, s3, s4, s5, s6, s7]
+
+def popBit : BB 8 := TMC.B.popA 3 (TMC.B.popA 3 .done)
+def shiftB : BB 8 := TMC.B.pushC 0 false (TMC.B.pushC 0 true (TMC.B.peekA 3 .done))
+
+def obody : BP 8 := .seq (.blk popBit) (.seq (.ite (accSat id) addP (.blk .done)) (.blk shiftB))
+
+def accA (A : List Bool) (i : ℕ) : Option Bool := (pairs (A.drop i) ++ [false]).head?
+
+def oS (A B R : List Bool) (i : ℕ) : BS 8 :=
+  mk8 (pairs (Bs B i) ++ false :: R) [] [] (pairs (A.drop i) ++ [false]) [] (pairs (Ps A B i) ++ [false]) [] []
+
+theorem obody_run (A B R : List Bool) (i : ℕ) (hi : i < A.length) :
+    ∃ t, t ≤ 10 * (A.length + B.length) + 20 ∧
+      Run obody (accA A i, oS A B R i) (accA A (i + 1), oS A B R (i + 1)) t := by
+  obtain ⟨a, rest, hd⟩ : ∃ a rest, A.drop i = a :: rest := by
+    rcases h : A.drop i with _ | ⟨a, rest⟩
+    · simp at h; omega
+    · exact ⟨a, rest, rfl⟩
+  have hrest : A.drop (i + 1) = rest := by rw [← List.tail_drop, hd]; rfl
+  have ha : hd0 (A.drop i) = a := by rw [hd]; rfl
+  let S1 := mk8 (pairs (Bs B i) ++ false :: R) [] [] (pairs rest ++ [false]) [] (pairs (Ps A B i) ++ [false]) [] []
+  have h1 := Run.blk popBit (accA A i, oS A B R i)
+  have e1 : Blk.run popBit (accA A i, oS A B R i) = (some a, S1) := by
+    simp only [popBit, TMC.B.popA, Blk.run, oS, hd]
+    simp
+    refine ⟨by simp [mk8], ?_⟩
+    funext k; fin_cases k <;> simp [mk8, S1, Function.update_apply]
+  rw [e1] at h1
+  let S2 := mk8 (pairs (Bs B i) ++ false :: R) [] [] (pairs rest ++ [false]) [] (pairs (Ps A B (i + 1)) ++ [false]) [] []
+  have h2 : ∃ t, t ≤ 10 * (A.length + B.length) + 13 ∧
+      Run (.ite (accSat id) addP (.blk .done) : BP 8) (some a, S1) (if a then none else some a, S2) t := by
+    cases a
+    · refine ⟨1 + 1, by omega, Run.ite_f (by simp [accSat]) ?_⟩
+      have : S2 = S1 := by simp [S2, S1, Ps, ha]
+      rw [this]; exact Run.blk _ _
+    · obtain ⟨t, ht, hr⟩ := addP_run (Ps A B i) (Bs B i) R (some true) S1 (by simp [S1, mk8]) (by simp [S1, mk8])
+        (by simp [S1, mk8]) (by simp [S1, mk8]) (by simp [S1, mk8])
+      refine ⟨t + 1, ?_, Run.ite_t (by simp [accSat]) (Run.reto hr ?_)⟩
+      · have h1 := length_Ps A B i
+        have h2 := length_Bs B i
+        have : max (Ps A B i).length (Bs B i).length ≤ A.length + B.length := by omega
+        omega
+      · simp only [ite_true]
+        congr 1
+        funext k; fin_cases k <;> simp [S1, S2, mk8, Ps, ha, Function.update_apply]
+  obtain ⟨t2, ht2, h2⟩ := h2
+  have h3 := Run.blk shiftB (if a then none else some a, S2)
+  have e3 : Blk.run shiftB (if a then none else some a, S2) = (accA A (i + 1), oS A B R (i + 1)) := by
+    simp only [shiftB, TMC.B.pushC, TMC.B.peekA, Blk.run]
+    refine Prod.ext ?_ ?_
+    · simp [accA, hrest, S2, mk8, Function.update_apply]
+    · funext k; fin_cases k <;> simp [S2, oS, mk8, hrest, Bs, List.replicate_succ, Function.update_apply]
+  rw [e3] at h3
+  exact ⟨_, by omega, Run.seq h1 (Run.seq h2 h3)⟩
+
+theorem outer_run (A B R : List Bool) :
+    ∃ t, t ≤ A.length * (10 * (A.length + B.length) + 21) + 1 ∧
+      Run (.whil (accSat id) obody : BP 8) (accA A 0, oS A B R 0) (accA A A.length, oS A B R A.length) t := by
+  have hb : ∀ i, i < A.length → ∃ t, t ≤ 10 * (A.length + B.length) + 20 ∧
+      Run obody (accA A i, oS A B R i) (accA A (i + 1), oS A B R (i + 1)) t := fun i hi => obody_run A B R i hi
+  choose T hT hR using hb
+  let T' : ℕ → ℕ := fun i => if h : i < A.length then T i h else 0
+  have key := Run.whil_iter (c := accSat id) (body := obody) A.length (fun i => (accA A i, oS A B R i)) T'
+    (fun i hi => by
+      refine ⟨?_, ?_⟩
+      · obtain ⟨a, rest, hd⟩ : ∃ a rest, A.drop i = a :: rest := by
+          rcases h : A.drop i with _ | ⟨a, rest⟩
+          · simp at h; omega
+          · exact ⟨a, rest, rfl⟩
+        simp [accA, hd, accSat]
+      · simp only [T', dif_pos hi]; exact hR i hi)
+    (by simp [accA, accSat])
+  refine ⟨_, ?_, key⟩
+  have hs : ∑ i ∈ Finset.range A.length, (T' i + 1) ≤
+      ∑ i ∈ Finset.range A.length, (10 * (A.length + B.length) + 21) := by
+    apply Finset.sum_le_sum
+    intro i hi
+    have hi' : i < A.length := Finset.mem_range.mp hi
+    simp only [T', dif_pos hi']
+    have := hT i hi'
+    omega
+  simp only [Finset.sum_const, Finset.card_range, smul_eq_mul] at hs
+  omega
+
+def pre8 : BP 8 :=
+  .seq (.blk (TMC.B.pushC 2 false .done)) (.seq (movePairs 0 [2]) (.seq (.blk (TMC.B.pushC 3 false .done))
+    (.seq (movePairs 2 [3]) (.blk (TMC.B.pushC 5 false (TMC.B.peekA 3 .done))))))
+
+theorem pre8_run (A B R : List Bool) :
+    ∃ t, t ≤ 4 * A.length + 10 ∧
+    Run pre8 (none, mk8 (pairs A ++ false :: (pairs B ++ false :: R)) [] [] [] [] [] [] [])
+      (accA A 0, oS A B R 0) t := by
+  have h1 := Run.blk (TMC.B.pushC 2 false .done : BB 8) (none, mk8 (pairs A ++ false :: (pairs B ++ false :: R)) [] [] [] [] [] [] [])
+  have e1 : Blk.run (TMC.B.pushC 2 false .done : BB 8) (none, mk8 (pairs A ++ false :: (pairs B ++ false :: R)) [] [] [] [] [] [] []) =
+      (none, mk8 (pairs A ++ false :: (pairs B ++ false :: R)) [] [false] [] [] [] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk8]
+  rw [e1] at h1
+  have h2 := movePairs_run (0 : Fin 8) [2] (by simp) (by simp) A (pairs B ++ false :: R) none
+    (mk8 (pairs A ++ false :: (pairs B ++ false :: R)) [] [false] [] [] [] [] []) (by simp [mk8])
+  have e2 : (fun k => if k = (0 : Fin 8) then pairs B ++ false :: R else if k ∈ [(2 : Fin 8)] then
+      pairs A.reverse ++ mk8 (pairs A ++ false :: (pairs B ++ false :: R)) [] [false] [] [] [] [] [] k
+      else mk8 (pairs A ++ false :: (pairs B ++ false :: R)) [] [false] [] [] [] [] [] k) =
+      mk8 (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [] [] [] [] [] := by
+    funext k; fin_cases k <;> simp [mk8]
+  rw [e2] at h2
+  have h3 := Run.blk (TMC.B.pushC 3 false .done : BB 8) (none, mk8 (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [] [] [] [] [])
+  have e3 : Blk.run (TMC.B.pushC 3 false .done : BB 8) (none, mk8 (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [] [] [] [] []) =
+      (none, mk8 (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [false] [] [] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk8]
+  rw [e3] at h3
+  have h4 := movePairs_run (2 : Fin 8) [3] (by simp) (by simp) A.reverse [] none
+    (mk8 (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [false] [] [] [] []) (by simp [mk8])
+  have e4 : (fun k => if k = (2 : Fin 8) then ([] : List Bool) else if k ∈ [(3 : Fin 8)] then
+      pairs A.reverse.reverse ++ mk8 (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [false] [] [] [] [] k
+      else mk8 (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [false] [] [] [] [] k) =
+      mk8 (pairs B ++ false :: R) [] [] (pairs A ++ [false]) [] [] [] [] := by
+    funext k; fin_cases k <;> simp [mk8]
+  rw [e4] at h4
+  have h5 := Run.blk (TMC.B.pushC 5 false (TMC.B.peekA 3 .done) : BB 8) (none, mk8 (pairs B ++ false :: R) [] [] (pairs A ++ [false]) [] [] [] [])
+  have e5 : Blk.run (TMC.B.pushC 5 false (TMC.B.peekA 3 .done) : BB 8)
+      (none, mk8 (pairs B ++ false :: R) [] [] (pairs A ++ [false]) [] [] [] []) = (accA A 0, oS A B R 0) := by
+    simp only [TMC.B.pushC, TMC.B.peekA, Blk.run]
+    refine Prod.ext ?_ ?_
+    · simp [accA, mk8, Function.update_apply]
+    · funext k; fin_cases k <;> simp [oS, mk8, Bs, Ps, Function.update_apply]
+  rw [e5] at h5
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 (Run.seq h4 h5)))⟩
+  simp
+  omega
+
+def fin8 : BP 8 :=
+  .seq (.blk (TMC.B.popA 3 .done)) (.seq (movePairs 0 []) (.seq (moveTo 0 [2]) (.seq (moveTo 2 [1])
+    (.seq (.blk (TMC.B.pushC 1 false .done)) (.seq (moveTo 5 [7])
+    (.seq (.blk (TMC.B.popA 7 (TMC.B.peekA 7 .done))) (.seq (.whil (accSat (fun b => !b)) (.blk (stripB 7)))
+      (moveTo 7 [1]))))))))
+
+theorem fin8_run (Bq R P : List Bool) :
+    ∃ t, t ≤ 2 * Bq.length + 4 * R.length + 10 * P.length + 30 ∧
+    Run fin8 (some false, mk8 (pairs Bq ++ false :: R) [] [] [false] [] (pairs P ++ [false]) [] [])
+      (none, mk8 [] (pairs (norm P) ++ false :: R) [] [] [] [] [] []) t := by
+  have h1 := Run.blk (TMC.B.popA 3 .done : BB 8) (some false, mk8 (pairs Bq ++ false :: R) [] [] [false] [] (pairs P ++ [false]) [] [])
+  have e1 : Blk.run (TMC.B.popA 3 .done : BB 8) (some false, mk8 (pairs Bq ++ false :: R) [] [] [false] [] (pairs P ++ [false]) [] []) =
+      (some false, mk8 (pairs Bq ++ false :: R) [] [] [] [] (pairs P ++ [false]) [] []) := by
+    simp only [TMC.B.popA, Blk.run]
+    refine Prod.ext (by simp [mk8]) ?_
+    funext k; fin_cases k <;> simp [mk8, Function.update_apply]
+  rw [e1] at h1
+  have h2 := movePairs_run (0 : Fin 8) [] (by simp) (by simp) Bq R (some false)
+    (mk8 (pairs Bq ++ false :: R) [] [] [] [] (pairs P ++ [false]) [] []) (by simp [mk8])
+  have e2 : (fun k => if k = (0 : Fin 8) then R else if k ∈ ([] : List (Fin 8)) then
+      pairs Bq.reverse ++ mk8 (pairs Bq ++ false :: R) [] [] [] [] (pairs P ++ [false]) [] [] k
+      else mk8 (pairs Bq ++ false :: R) [] [] [] [] (pairs P ++ [false]) [] [] k) =
+      mk8 R [] [] [] [] (pairs P ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [mk8]
+  rw [e2] at h2
+  have h3 := moveTo_run (0 : Fin 8) [2] (by simp) (by simp) none (mk8 R [] [] [] [] (pairs P ++ [false]) [] [])
+  have e3 : moveToS (0 : Fin 8) [2] (mk8 R [] [] [] [] (pairs P ++ [false]) [] []) =
+      mk8 [] [] R.reverse [] [] (pairs P ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk8]
+  rw [e3] at h3
+  have h4 := moveTo_run (2 : Fin 8) [1] (by simp) (by simp) none (mk8 [] [] R.reverse [] [] (pairs P ++ [false]) [] [])
+  have e4 : moveToS (2 : Fin 8) [1] (mk8 [] [] R.reverse [] [] (pairs P ++ [false]) [] []) =
+      mk8 [] R [] [] [] (pairs P ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk8]
+  rw [e4] at h4
+  have h5 := Run.blk (TMC.B.pushC 1 false .done : BB 8) (none, mk8 [] R [] [] [] (pairs P ++ [false]) [] [])
+  have e5 : Blk.run (TMC.B.pushC 1 false .done : BB 8) (none, mk8 [] R [] [] [] (pairs P ++ [false]) [] []) =
+      (none, mk8 [] (false :: R) [] [] [] (pairs P ++ [false]) [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk8]
+  rw [e5] at h5
+  have h6 := moveTo_run (5 : Fin 8) [7] (by simp) (by simp) none (mk8 [] (false :: R) [] [] [] (pairs P ++ [false]) [] [])
+  have e6 : moveToS (5 : Fin 8) [7] (mk8 [] (false :: R) [] [] [] (pairs P ++ [false]) [] []) =
+      mk8 [] (false :: R) [] [] [] [] [] (false :: (pairs P).reverse) := by
+    funext k; fin_cases k <;> simp [moveToS, mk8]
+  rw [e6] at h6
+  have h7 := Run.blk (TMC.B.popA 7 (TMC.B.peekA 7 .done) : BB 8) (none, mk8 [] (false :: R) [] [] [] [] [] (false :: (pairs P).reverse))
+  have e7 : Blk.run (TMC.B.popA 7 (TMC.B.peekA 7 .done) : BB 8) (none, mk8 [] (false :: R) [] [] [] [] [] (false :: (pairs P).reverse)) =
+      ((mk8 [] (false :: R) [] [] [] [] [] (pairs P).reverse 7).head?, mk8 [] (false :: R) [] [] [] [] [] (pairs P).reverse) := by
+    simp only [TMC.B.popA, TMC.B.peekA, Blk.run]
+    have : Function.update (mk8 [] (false :: R) [] [] [] [] [] (false :: (pairs P).reverse)) 7
+        (mk8 [] (false :: R) [] [] [] [] [] (false :: (pairs P).reverse) 7).tail = mk8 [] (false :: R) [] [] [] [] [] (pairs P).reverse := by
+      funext k; fin_cases k <;> simp [mk8, Function.update_apply]
+    rw [this]
+  rw [e7] at h7
+  obtain ⟨v8, t8, ht8, h8⟩ := strip_run (7 : Fin 8) P.reverse (mk8 [] (false :: R) [] [] [] [] [] (pairs P).reverse)
+    (by simp [mk8, pairs_reverse])
+  have hnorm : (P.reverse.dropWhile (fun b => !b)).flatMap (fun x => [x, true]) = (pairs (norm P)).reverse := by
+    rw [pairs_reverse]; unfold ZipN.norm; rw [List.reverse_reverse]
+  rw [hnorm] at h8
+  have h9 := moveTo_run (7 : Fin 8) [1] (by simp) (by simp) v8
+    (Function.update (mk8 [] (false :: R) [] [] [] [] [] (pairs P).reverse) 7 (pairs (norm P)).reverse)
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 (Run.seq h4 (Run.seq h5 (Run.seq h6 (Run.seq h7
+    (Run.seq h8 (Run.reto h9 ?_))))))))⟩
+  · have hnl : (norm P).length ≤ P.length := by
+      simp only [ZipN.norm, List.length_reverse]
+      exact (List.length_dropWhile_le _ _).trans (by simp)
+    simp [mk8] at ht8 ⊢
+    omega
+  · congr 1
+    funext k; fin_cases k <;> simp [moveToS, mk8, Function.update_apply]
+
+def mulProg : BP 8 := .seq pre8 (.seq (.whil (accSat id) obody) fin8)
+
+theorem initS8_0 (s : List Bool) : Prog.initS (Γ := fun _ : Fin 8 => Bool) 0 s = mk8 s [] [] [] [] [] [] [] := by
+  funext k; fin_cases k <;> simp [Prog.initS, mk8]
+
+theorem initS8_1 (s : List Bool) : Prog.initS (Γ := fun _ : Fin 8 => Bool) 1 s = mk8 [] s [] [] [] [] [] [] := by
+  funext k; fin_cases k <;> simp [Prog.initS, mk8]
+
+theorem mulProg_run (A B R : List Bool) :
+    ∃ t, t ≤ A.length * (10 * (A.length + B.length) + 21) + 18 * (A.length + B.length) + 4 * R.length + 60 ∧
+    Run mulProg (none, mk8 (pairs A ++ false :: (pairs B ++ false :: R)) [] [] [] [] [] [] [])
+      (none, mk8 [] (pairs (norm (Ps A B A.length)) ++ false :: R) [] [] [] [] [] []) t := by
+  obtain ⟨t1, ht1, h1⟩ := pre8_run A B R
+  obtain ⟨t2, ht2, h2⟩ := outer_run A B R
+  obtain ⟨t3, ht3, h3⟩ := fin8_run (Bs B A.length) R (Ps A B A.length)
+  have hs : oS A B R A.length = mk8 (pairs (Bs B A.length) ++ false :: R) [] [] [false] [] (pairs (Ps A B A.length) ++ [false]) [] [] := by
+    simp [oS]
+  have ha : accA A A.length = some false := by simp [accA]
+  rw [hs, ha] at h2
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 h3)⟩
+  have := length_Ps A B A.length
+  have := length_Bs B A.length
+  nlinarith
+
+/-- **Binary multiplication is polynomial-time on `encodeNat`.** -/
+theorem mul_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    PEqualNP.CircuitLowerBounds.encodeNat (fun p => p.1 * p.2) := by
+  refine computableInPolyTime (Γ := fun _ : Fin 8 => Bool) (σ := Option Bool) _ _ _ mulProg 0 1 none
+    (Equiv.refl _) (Equiv.refl _)
+    (Polynomial.C 10 * Polynomial.X ^ 2 + Polynomial.C 60 * Polynomial.X + Polynomial.C 70) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := mulProg_run (Nat.bits p.1) (Nat.bits p.2) []
+  simp only [List.length_nil, mul_zero, add_zero] at ht
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat]
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2)).length = 2 * (Nat.bits p.2).length := length_pairs _
+    simp [pairs] at h1 h2
+    rw [h1, h2]
+    nlinarith
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS8_0, initS8_1]
+    have hv : val (Ps (Nat.bits p.1) (Nat.bits p.2) (Nat.bits p.1).length) = p.1 * p.2 := by
+      rw [val_Ps, List.take_of_length_le le_rfl, val_bits, val_bits]
+    have hout : PEqualNP.CircuitLowerBounds.encodeNat (p.1 * p.2) =
+        pairs (norm (Ps (Nat.bits p.1) (Nat.bits p.2) (Nat.bits p.1).length)) ++ [false] := by
+      rw [← hv]; show pairs (Nat.bits _) ++ [false] = _; rw [bits_val_norm]
+    rw [hout]
+    convert hr using 3
+    simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
+open PEqualNP.CircuitLowerBounds in
+/-- **Calculator multiplication**: `(a, b, r) ↦ (a * b, r)`. -/
+theorem mulR_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (p.1 * p.2.1, p.2.2)) := by
+  refine computableInPolyTime (Γ := fun _ : Fin 8 => Bool) (σ := Option Bool) _ _ _ mulProg 0 1 none
+    (Equiv.refl _) (Equiv.refl _)
+    (Polynomial.C 10 * Polynomial.X ^ 2 + Polynomial.C 60 * Polynomial.X + Polynomial.C 70) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := mulProg_run (Nat.bits p.1) (Nat.bits p.2.1) p.2.2
+  refine ⟨t, ?_, ?_⟩
+  · simp [encodeNat]
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2.1)).length = 2 * (Nat.bits p.2.1).length := length_pairs _
+    simp [pairs] at h1 h2
+    rw [h1, h2]
+    nlinarith
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS8_0, initS8_1]
+    have hv : val (Ps (Nat.bits p.1) (Nat.bits p.2.1) (Nat.bits p.1).length) = p.1 * p.2.1 := by
+      rw [val_Ps, List.take_of_length_le le_rfl, val_bits, val_bits]
+    have hout : encodeNat (p.1 * p.2.1) =
+        pairs (norm (Ps (Nat.bits p.1) (Nat.bits p.2.1) (Nat.bits p.1).length)) ++ [false] := by
+      rw [← hv]; show pairs (Nat.bits _) ++ [false] = _; rw [bits_val_norm]
+    rw [hout]
+    convert hr using 3
+    · simp [encodeNat, pairs]
+    · simp
+
+end TMC.Mul
+
+#print axioms TMC.Mul.mulR_polyTime
+
+#print axioms TMC.Mul.mul_polyTime
+end
+
+
+-- ==== PEqualNP.TMC.Calc
+section
+
+/-! A stack calculator: operations act on the top numbers of `encodeNat a ++ encodeNat b ++ rest`
+and pass `rest` through, so `comp_polyTime` chains them into any fixed arithmetic expression. -/
+
+namespace TMC.Calc
+open TMC Prog TMC.AddBits TMC.Add TMC.ZipNat TMC.Cmp TMC.ZipN
+
+variable (stp o : Bool → Bool → Bool → Bool) (fe : Bool → List Bool) (clr : Bool → Bool)
+
+theorem preNR_run (A B R : List Bool) :
+    ∃ t, t ≤ 4 * A.length + 2 * max A.length B.length + 10 ∧
+    Run (preN stp o) (none, mk (pairs A ++ false :: (pairs B ++ false :: R)) [] [] [] [] [])
+      (some false, mk (false :: R) [] [] [false] (cst (st stp A B (max A.length B.length)))
+        (pairs (obits stp o A B (max A.length B.length))).reverse) t := by
+  have h1 := Run.blk (TMC.B.pushC 2 false .done : BB 6) (none, mk (pairs A ++ false :: (pairs B ++ false :: R)) [] [] [] [] [])
+  have e1 : Blk.run (TMC.B.pushC 2 false .done : BB 6) (none, mk (pairs A ++ false :: (pairs B ++ false :: R)) [] [] [] [] []) =
+      (none, mk (pairs A ++ false :: (pairs B ++ false :: R)) [] [false] [] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e1] at h1
+  have h2 := movePairs_run (0 : Fin 6) [2] (by simp) (by simp) A (pairs B ++ false :: R) none
+    (mk (pairs A ++ false :: (pairs B ++ false :: R)) [] [false] [] [] []) (by simp [mk])
+  have e2 : (fun k => if k = (0 : Fin 6) then pairs B ++ false :: R else if k ∈ [(2 : Fin 6)] then
+      pairs A.reverse ++ mk (pairs A ++ false :: (pairs B ++ false :: R)) [] [false] [] [] [] k
+      else mk (pairs A ++ false :: (pairs B ++ false :: R)) [] [false] [] [] [] k) =
+      mk (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [] [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e2] at h2
+  have h3 := Run.blk (TMC.B.pushC 3 false .done : BB 6) (none, mk (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [] [] [])
+  have e3 : Blk.run (TMC.B.pushC 3 false .done : BB 6) (none, mk (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [] [] []) =
+      (none, mk (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [false] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e3] at h3
+  have h4 := movePairs_run (2 : Fin 6) [3] (by simp) (by simp) A.reverse [] none
+    (mk (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [false] [] []) (by simp [mk])
+  have e4 : (fun k => if k = (2 : Fin 6) then ([] : List Bool) else if k ∈ [(3 : Fin 6)] then
+      pairs A.reverse.reverse ++ mk (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [false] [] [] k
+      else mk (pairs B ++ false :: R) [] (pairs A.reverse ++ [false]) [false] [] [] k) =
+      mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e4] at h4
+  have h5 := Run.blk cont (none, mk (pairs B ++ false :: R) [] [] (pairs A ++ [false]) [] [])
+  rw [cont_run A B none [] [] [] []] at h5
+  have h6 := loopZ_run stp (outT o) A B (R := R)
+  rw [show cst false = [] from rfl, outZ_T] at h6
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 (Run.seq h4 (Run.seq h5 h6))))⟩
+  simp only [mk, Finset.sum_const, Finset.card_range, smul_eq_mul] at *
+  simp
+  omega
+
+
+def finNR : BB 6 :=
+  withCarry fun c => pushL 5 (pairs (fe c)) (TMC.B.popA 3 (TMC.B.popA 0
+    (if clr c then TMC.B.pushC 4 true .done else .done)))
+
+theorem finNR_run (c : Bool) (R P : List Bool) :
+    Blk.run (finNR fe clr) (some false, mk (false :: R) [] [] [false] (cst c) P) =
+      (some false, mk R [] [] [] (cst (clr c)) ((pairs (fe c)).reverse ++ P)) := by
+  cases c <;> cases h : clr false <;> cases h' : clr true <;>
+  · simp only [finNR, withCarry, TMC.B.peekA, TMC.B.popA, TMC.B.pushC, Blk.run, run_pushL, cst, mk, accSat, h, h']
+    simp [Blk.run]
+    funext k; fin_cases k <;> simp [Function.update_apply]
+
+def tailNR : BP 6 :=
+  .seq (moveTo 0 [2]) (.seq (moveTo 2 [1]) (.seq (.blk (TMC.B.pushC 1 false (TMC.B.peekA 4 .done)))
+    (.seq (.ite (accSat id) (.seq (.blk (TMC.B.popA 4 .done)) (moveTo 5 []))
+      (.seq (.blk (TMC.B.peekA 5 .done)) (.whil (accSat (fun b => !b)) (.blk (stripB 5)))))
+      (moveTo 5 [1]))))
+
+theorem tailNR_run (f : Bool) (R Q : List Bool) :
+    ∃ t, t ≤ 4 * R.length + 6 * Q.length + 14 ∧
+    Run tailNR (some false, mk R [] [] [] (cst f) (pairs Q).reverse)
+      (none, mk [] (pairs (if f then [] else norm Q) ++ false :: R) [] [] [] []) t := by
+  have h1 := moveTo_run (0 : Fin 6) [2] (by simp) (by simp) (some false) (mk R [] [] [] (cst f) (pairs Q).reverse)
+  have e1 : moveToS (0 : Fin 6) [2] (mk R [] [] [] (cst f) (pairs Q).reverse) = mk [] [] R.reverse [] (cst f) (pairs Q).reverse := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e1] at h1
+  have h2 := moveTo_run (2 : Fin 6) [1] (by simp) (by simp) none (mk [] [] R.reverse [] (cst f) (pairs Q).reverse)
+  have e2 : moveToS (2 : Fin 6) [1] (mk [] [] R.reverse [] (cst f) (pairs Q).reverse) = mk [] R [] [] (cst f) (pairs Q).reverse := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e2] at h2
+  have h3 := Run.blk (TMC.B.pushC 1 false (TMC.B.peekA 4 .done) : BB 6) (none, mk [] R [] [] (cst f) (pairs Q).reverse)
+  have e3 : Blk.run (TMC.B.pushC 1 false (TMC.B.peekA 4 .done) : BB 6) (none, mk [] R [] [] (cst f) (pairs Q).reverse) =
+      ((cst f).head?, mk [] (false :: R) [] [] (cst f) (pairs Q).reverse) := by
+    simp only [TMC.B.pushC, TMC.B.peekA, Blk.run]
+    refine Prod.ext (by simp [mk]) ?_
+    funext k; fin_cases k <;> simp [mk, Function.update_apply]
+  rw [e3] at h3
+  have hnl : (norm Q).length ≤ Q.length := by
+    simp only [ZipN.norm, List.length_reverse]
+    exact (List.length_dropWhile_le _ _).trans (by simp)
+  cases f
+  · obtain ⟨v, t4, ht4, h4⟩ := strip_run (5 : Fin 6) Q.reverse (mk [] (false :: R) [] [] [] (pairs Q).reverse)
+      (by simp [mk, pairs_reverse])
+    have hnorm : (Q.reverse.dropWhile (fun b => !b)).flatMap (fun x => [x, true]) = (pairs (norm Q)).reverse := by
+      rw [pairs_reverse]; unfold ZipN.norm; rw [List.reverse_reverse]
+    rw [hnorm] at h4
+    have hb := Run.blk (TMC.B.peekA 5 .done : BB 6) (none, mk [] (false :: R) [] [] [] (pairs Q).reverse)
+    have eb : Blk.run (TMC.B.peekA 5 .done : BB 6) (none, mk [] (false :: R) [] [] [] (pairs Q).reverse) =
+        ((mk [] (false :: R) [] [] [] (pairs Q).reverse 5).head?, mk [] (false :: R) [] [] [] (pairs Q).reverse) := rfl
+    rw [eb] at hb
+    have h5 := moveTo_run (5 : Fin 6) [1] (by simp) (by simp) v
+      (Function.update (mk [] (false :: R) [] [] [] (pairs Q).reverse) 5 (pairs (norm Q)).reverse)
+    refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 (Run.seq (Run.ite_f (by simp [cst, accSat])
+      (Run.seq hb h4)) (Run.reto h5 ?_))))⟩
+    · simp [mk] at ht4 ⊢; omega
+    · simp only [Bool.false_eq_true, ite_false]
+      congr 1; funext k; fin_cases k <;> simp [moveToS, mk, Function.update_apply]
+  · have hb := Run.blk (TMC.B.popA 4 .done : BB 6) (some true, mk [] (false :: R) [] [] (cst true) (pairs Q).reverse)
+    have eb : Blk.run (TMC.B.popA 4 .done : BB 6) (some true, mk [] (false :: R) [] [] (cst true) (pairs Q).reverse) =
+        (some true, mk [] (false :: R) [] [] [] (pairs Q).reverse) := by
+      simp only [TMC.B.popA, Blk.run]
+      refine Prod.ext (by simp [mk, cst]) ?_
+      funext k; fin_cases k <;> simp [mk, cst, Function.update_apply]
+    rw [eb] at hb
+    have h4 := moveTo_run (5 : Fin 6) [] (by simp) (by simp) (some true) (mk [] (false :: R) [] [] [] (pairs Q).reverse)
+    have e4 : moveToS (5 : Fin 6) [] (mk [] (false :: R) [] [] [] (pairs Q).reverse) = mk [] (false :: R) [] [] [] [] := by
+      funext k; fin_cases k <;> simp [moveToS, mk]
+    rw [e4] at h4
+    have h5 := moveTo_run (5 : Fin 6) [1] (by simp) (by simp) none (mk [] (false :: R) [] [] [] [])
+    refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 (Run.seq (Run.ite_t (by simp [cst, accSat])
+      (Run.seq hb h4)) (Run.reto h5 ?_))))⟩
+    · simp [mk]; omega
+    · simp only [ite_true]
+      congr 1; funext k; fin_cases k <;> simp [moveToS, mk]
+
+def progNR : BP 6 := .seq (preN stp o) (.seq (.blk (finNR fe clr)) tailNR)
+
+theorem progNR_run (A B R : List Bool) (hfe : ∀ c, (fe c).length ≤ 1) :
+    ∃ t, t ≤ 4 * A.length + 8 * max A.length B.length + 4 * R.length + 31 ∧
+    Run (progNR stp o fe clr) (none, mk (pairs A ++ false :: (pairs B ++ false :: R)) [] [] [] [] [])
+      (none, mk [] (pairs (if clr (st stp A B (max A.length B.length)) then [] else norm (resN stp o fe A B))
+        ++ false :: R) [] [] [] []) t := by
+  obtain ⟨t1, ht1, h1⟩ := preNR_run stp o A B R
+  have h2 := Run.blk (finNR fe clr) (some false, mk (false :: R) [] [] [false] (cst (st stp A B (max A.length B.length)))
+    (pairs (obits stp o A B (max A.length B.length))).reverse)
+  rw [finNR_run, ← List.reverse_append, ← pairs_append,
+    show obits stp o A B (max A.length B.length) ++ fe (st stp A B (max A.length B.length)) =
+      resN stp o fe A B from rfl] at h2
+  obtain ⟨t3, ht3, h3⟩ := tailNR_run (clr (st stp A B (max A.length B.length))) R (resN stp o fe A B)
+  have hlen : (resN stp o fe A B).length ≤ max A.length B.length + 1 := by
+    have := hfe (st stp A B (max A.length B.length)); simp [resN, obits]; omega
+  exact ⟨_, by omega, Run.seq h1 (Run.seq h2 h3)⟩
+
+open PEqualNP.CircuitLowerBounds in
+/-- **Calculator form of the normalized transducer**: acts on the top two numbers, keeps the rest. -/
+theorem zipNR_polyTime (f : ℕ × ℕ → ℕ) (hfe : ∀ c, (fe c).length ≤ 1)
+    (hf : ∀ p : ℕ × ℕ, f p = if clr (st stp (Nat.bits p.1) (Nat.bits p.2)
+      (max (Nat.bits p.1).length (Nat.bits p.2).length)) then 0
+      else val (resN stp o fe (Nat.bits p.1) (Nat.bits p.2))) :
+    PEqualNP.Library.ComputableInPolyTime
+      (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+      (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (f (p.1, p.2.1), p.2.2)) := by
+  refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (progNR stp o fe clr) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 40) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := progNR_run stp o fe clr (Nat.bits p.1) (Nat.bits p.2.1) p.2.2 hfe
+  refine ⟨t, ?_, ?_⟩
+  · simp [encodeNat] at ht ⊢
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2.1)).length = 2 * (Nat.bits p.2.1).length := length_pairs _
+    simp [pairs] at h1 h2
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+    have hout : encodeNat (f (p.1, p.2.1)) = pairs (if clr (st stp (Nat.bits p.1) (Nat.bits p.2.1)
+          (max (Nat.bits p.1).length (Nat.bits p.2.1).length)) then [] else
+          norm (resN stp o fe (Nat.bits p.1) (Nat.bits p.2.1))) ++ [false] := by
+      rw [hf]
+      split_ifs
+      · rfl
+      · show pairs (Nat.bits _) ++ [false] = _
+        rw [bits_val_norm]
+    rw [hout]
+    convert hr using 3
+    · simp [encodeNat, pairs]
+    · simp
+
+/-! ### calculator operations -/
+
+theorem st_add (A B : List Bool) : ∀ i, st (fun c x y => maj x y c) A B i = cs false A B i := by
+  intro i; induction i with
+  | zero => rfl
+  | succ i ih => simp only [st, cs, ih]
+
+open PEqualNP.CircuitLowerBounds in
+theorem addR_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (p.1 + p.2.1, p.2.2)) := by
+  refine zipNR_polyTime (fun c x y => maj x y c) (fun c x y => sbit x y c) cst (fun _ => false)
+    (fun p => p.1 + p.2) (fun c => by cases c <;> simp [cst]) (fun p => ?_)
+  simp only [Bool.false_eq_true, ite_false, resN, obits, st_add]
+  have hadd := addc_prefix false (Nat.bits p.1) (Nat.bits p.2) _ le_rfl
+  rw [List.drop_eq_nil_of_le (le_max_left _ _), List.drop_eq_nil_of_le (le_max_right _ _)] at hadd
+  have hcst : ∀ c, addc c [] [] = cst c := fun c => by cases c <;> simp [addc, cst]
+  rw [hcst] at hadd
+  have : (List.map (fun j => sbit (hd0 (List.drop j (Nat.bits p.1))) (hd0 (List.drop j (Nat.bits p.2)))
+      (cs false (Nat.bits p.1) (Nat.bits p.2) j)) (List.range (max (Nat.bits p.1).length (Nat.bits p.2).length))) =
+      List.map (ob false (Nat.bits p.1) (Nat.bits p.2)) (List.range (max (Nat.bits p.1).length (Nat.bits p.2).length)) := rfl
+  rw [this, ← hadd, TMC.MulMath.val_addc, val_bits, val_bits]
+  simp
+
+open PEqualNP.CircuitLowerBounds in
+theorem subR_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (p.1 - p.2.1, p.2.2)) := by
+  refine zipNR_polyTime TMC.Sub.bor TMC.Sub.dif (fun _ => []) id (fun p => p.1 - p.2) (by simp) (fun p => ?_)
+  have hi := TMC.Sub.sub_inv (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length)
+  have hl := TMC.Sub.val_obits_lt TMC.Sub.bor TMC.Sub.dif (Nat.bits p.1) (Nat.bits p.2)
+    (max (Nat.bits p.1).length (Nat.bits p.2).length)
+  rw [val_take_len _ _ (le_max_left _ _), val_take_len _ _ (le_max_right _ _), val_bits, val_bits] at hi
+  simp only [resN, List.append_nil, id]
+  generalize val (obits TMC.Sub.bor TMC.Sub.dif (Nat.bits p.1) (Nat.bits p.2) _) = vo at *
+  generalize 2 ^ _ = P at *
+  cases h : st TMC.Sub.bor (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length) <;>
+    simp [h] at hi ⊢ <;> omega
+
+end TMC.Calc
+
+#print axioms TMC.Calc.addR_polyTime
+#print axioms TMC.Calc.subR_polyTime
+end
+
+
+-- ==== PEqualNP.TMC.Stack
+section
+
+/-! Stack-manipulation operations for the calculator: `dup`, `swap`, `drop`, `push k`. -/
+
+namespace TMC.Stack
+open TMC Prog TMC.Add TMC.ZipNat PEqualNP.CircuitLowerBounds
+
+theorem enc_split (a : ℕ) (r : List Bool) : encodeNat a ++ r = pairs (Nat.bits a) ++ false :: r := by
+  simp [encodeNat, pairs]
+
+/-- `(a, r) ↦ (a, a, r)` -/
+def dupP : BP 6 :=
+  .seq (.blk (TMC.B.pushC 2 false (TMC.B.pushC 3 false .done))) (.seq (movePairs 0 [2, 3])
+    (.seq (moveTo 0 [4]) (.seq (moveTo 4 [1]) (.seq (.blk (TMC.B.pushC 1 false .done))
+      (.seq (movePairs 2 [1]) (.seq (.blk (TMC.B.pushC 1 false .done)) (movePairs 3 [1])))))))
+
+theorem dupP_run (A r : List Bool) :
+    Run dupP (none, mk (pairs A ++ false :: r) [] [] [] [] [])
+      (none, mk [] (pairs A ++ false :: (pairs A ++ false :: r)) [] [] [] [])
+      (1 + ((2 * A.length + 3) + ((2 * r.length + 2) + ((2 * r.length + 2) + (1 + ((2 * A.length + 3) +
+        (1 + (2 * A.length + 3)))))))) := by
+  have h1 := Run.blk (TMC.B.pushC 2 false (TMC.B.pushC 3 false .done) : BB 6) (none, mk (pairs A ++ false :: r) [] [] [] [] [])
+  have e1 : Blk.run (TMC.B.pushC 2 false (TMC.B.pushC 3 false .done) : BB 6) (none, mk (pairs A ++ false :: r) [] [] [] [] []) =
+      (none, mk (pairs A ++ false :: r) [] [false] [false] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e1] at h1
+  have h2 := movePairs_run (0 : Fin 6) [2, 3] (by simp) (by simp) A r none (mk (pairs A ++ false :: r) [] [false] [false] [] []) (by simp [mk])
+  have e2 : (fun k => if k = (0 : Fin 6) then r else if k ∈ [(2 : Fin 6), 3] then pairs A.reverse ++ mk (pairs A ++ false :: r) [] [false] [false] [] [] k
+      else mk (pairs A ++ false :: r) [] [false] [false] [] [] k) =
+      mk r [] (pairs A.reverse ++ [false]) (pairs A.reverse ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e2] at h2
+  have h3 := moveTo_run (0 : Fin 6) [4] (by simp) (by simp) none (mk r [] (pairs A.reverse ++ [false]) (pairs A.reverse ++ [false]) [] [])
+  have e3 : moveToS (0 : Fin 6) [4] (mk r [] (pairs A.reverse ++ [false]) (pairs A.reverse ++ [false]) [] []) =
+      mk [] [] (pairs A.reverse ++ [false]) (pairs A.reverse ++ [false]) r.reverse [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e3] at h3
+  have h4 := moveTo_run (4 : Fin 6) [1] (by simp) (by simp) none (mk [] [] (pairs A.reverse ++ [false]) (pairs A.reverse ++ [false]) r.reverse [])
+  have e4 : moveToS (4 : Fin 6) [1] (mk [] [] (pairs A.reverse ++ [false]) (pairs A.reverse ++ [false]) r.reverse []) =
+      mk [] r (pairs A.reverse ++ [false]) (pairs A.reverse ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e4] at h4
+  have h5 := Run.blk (TMC.B.pushC 1 false .done : BB 6) (none, mk [] r (pairs A.reverse ++ [false]) (pairs A.reverse ++ [false]) [] [])
+  have e5 : Blk.run (TMC.B.pushC 1 false .done : BB 6) (none, mk [] r (pairs A.reverse ++ [false]) (pairs A.reverse ++ [false]) [] []) =
+      (none, mk [] (false :: r) (pairs A.reverse ++ [false]) (pairs A.reverse ++ [false]) [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e5] at h5
+  have h6 := movePairs_run (2 : Fin 6) [1] (by simp) (by simp) A.reverse [] none
+    (mk [] (false :: r) (pairs A.reverse ++ [false]) (pairs A.reverse ++ [false]) [] []) (by simp [mk])
+  have e6 : (fun k => if k = (2 : Fin 6) then ([] : List Bool) else if k ∈ [(1 : Fin 6)] then
+      pairs A.reverse.reverse ++ mk [] (false :: r) (pairs A.reverse ++ [false]) (pairs A.reverse ++ [false]) [] [] k
+      else mk [] (false :: r) (pairs A.reverse ++ [false]) (pairs A.reverse ++ [false]) [] [] k) =
+      mk [] (pairs A ++ false :: r) [] (pairs A.reverse ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e6] at h6
+  have h7 := Run.blk (TMC.B.pushC 1 false .done : BB 6) (none, mk [] (pairs A ++ false :: r) [] (pairs A.reverse ++ [false]) [] [])
+  have e7 : Blk.run (TMC.B.pushC 1 false .done : BB 6) (none, mk [] (pairs A ++ false :: r) [] (pairs A.reverse ++ [false]) [] []) =
+      (none, mk [] (false :: (pairs A ++ false :: r)) [] (pairs A.reverse ++ [false]) [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e7] at h7
+  have h8 := movePairs_run (3 : Fin 6) [1] (by simp) (by simp) A.reverse [] none
+    (mk [] (false :: (pairs A ++ false :: r)) [] (pairs A.reverse ++ [false]) [] []) (by simp [mk])
+  have e8 : (fun k => if k = (3 : Fin 6) then ([] : List Bool) else if k ∈ [(1 : Fin 6)] then
+      pairs A.reverse.reverse ++ mk [] (false :: (pairs A ++ false :: r)) [] (pairs A.reverse ++ [false]) [] [] k
+      else mk [] (false :: (pairs A ++ false :: r)) [] (pairs A.reverse ++ [false]) [] [] k) =
+      mk [] (pairs A ++ false :: (pairs A ++ false :: r)) [] [] [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e8] at h8
+  have h3' := h3; have h4' := h4
+  simp only [mk, Matrix.cons_val_zero, Matrix.cons_val_succ, Matrix.cons_val_one, Matrix.head_cons,
+    List.length_reverse] at h3' h4'
+  exact Run.seq h1 (Run.seq h2 (Run.retime (Run.seq h3 (Run.seq h4 (Run.seq h5 (Run.seq h6 (Run.seq h7 h8)))))
+    (by simp [mk])))
+
+theorem dupR_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × List Bool => encodeNat p.1 ++ p.2)
+    (fun q : ℕ × ℕ × List Bool => encodeNat q.1 ++ encodeNat q.2.1 ++ q.2.2) (fun p => (p.1, p.1, p.2)) := by
+  refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ dupP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 20) (fun p => ?_)
+  have hr := dupP_run (Nat.bits p.1) p.2
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, List.append_assoc]
+  rw [enc_split, enc_split]
+  refine ⟨_, ?_, hr⟩
+  simp [encodeNat]
+  have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+  simp [pairs] at h1
+  omega
+
+/-- `(a, b, r) ↦ (b, a, r)` -/
+def swapP : BP 6 :=
+  .seq (.blk (TMC.B.pushC 2 false (TMC.B.pushC 3 false .done))) (.seq (movePairs 0 [2]) (.seq (movePairs 0 [3])
+    (.seq (moveTo 0 [4]) (.seq (moveTo 4 [1]) (.seq (.blk (TMC.B.pushC 1 false .done))
+      (.seq (movePairs 2 [1]) (.seq (.blk (TMC.B.pushC 1 false .done)) (movePairs 3 [1]))))))))
+
+theorem swapP_run (A B r : List Bool) :
+    ∃ t, t ≤ 4 * A.length + 4 * B.length + 4 * r.length + 20 ∧
+    Run swapP (none, mk (pairs A ++ false :: (pairs B ++ false :: r)) [] [] [] [] [])
+      (none, mk [] (pairs B ++ false :: (pairs A ++ false :: r)) [] [] [] []) t := by
+  have h1 := Run.blk (TMC.B.pushC 2 false (TMC.B.pushC 3 false .done) : BB 6) (none, mk (pairs A ++ false :: (pairs B ++ false :: r)) [] [] [] [] [])
+  have e1 : Blk.run (TMC.B.pushC 2 false (TMC.B.pushC 3 false .done) : BB 6) (none, mk (pairs A ++ false :: (pairs B ++ false :: r)) [] [] [] [] []) =
+      (none, mk (pairs A ++ false :: (pairs B ++ false :: r)) [] [false] [false] [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e1] at h1
+  have h2 := movePairs_run (0 : Fin 6) [2] (by simp) (by simp) A (pairs B ++ false :: r) none
+    (mk (pairs A ++ false :: (pairs B ++ false :: r)) [] [false] [false] [] []) (by simp [mk])
+  have e2 : (fun k => if k = (0 : Fin 6) then pairs B ++ false :: r else if k ∈ [(2 : Fin 6)] then
+      pairs A.reverse ++ mk (pairs A ++ false :: (pairs B ++ false :: r)) [] [false] [false] [] [] k
+      else mk (pairs A ++ false :: (pairs B ++ false :: r)) [] [false] [false] [] [] k) =
+      mk (pairs B ++ false :: r) [] (pairs A.reverse ++ [false]) [false] [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e2] at h2
+  have h3 := movePairs_run (0 : Fin 6) [3] (by simp) (by simp) B r none
+    (mk (pairs B ++ false :: r) [] (pairs A.reverse ++ [false]) [false] [] []) (by simp [mk])
+  have e3 : (fun k => if k = (0 : Fin 6) then r else if k ∈ [(3 : Fin 6)] then
+      pairs B.reverse ++ mk (pairs B ++ false :: r) [] (pairs A.reverse ++ [false]) [false] [] [] k
+      else mk (pairs B ++ false :: r) [] (pairs A.reverse ++ [false]) [false] [] [] k) =
+      mk r [] (pairs A.reverse ++ [false]) (pairs B.reverse ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e3] at h3
+  have h4 := moveTo_run (0 : Fin 6) [4] (by simp) (by simp) none (mk r [] (pairs A.reverse ++ [false]) (pairs B.reverse ++ [false]) [] [])
+  have e4 : moveToS (0 : Fin 6) [4] (mk r [] (pairs A.reverse ++ [false]) (pairs B.reverse ++ [false]) [] []) =
+      mk [] [] (pairs A.reverse ++ [false]) (pairs B.reverse ++ [false]) r.reverse [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e4] at h4
+  have h5 := moveTo_run (4 : Fin 6) [1] (by simp) (by simp) none (mk [] [] (pairs A.reverse ++ [false]) (pairs B.reverse ++ [false]) r.reverse [])
+  have e5 : moveToS (4 : Fin 6) [1] (mk [] [] (pairs A.reverse ++ [false]) (pairs B.reverse ++ [false]) r.reverse []) =
+      mk [] r (pairs A.reverse ++ [false]) (pairs B.reverse ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e5] at h5
+  have h6 := Run.blk (TMC.B.pushC 1 false .done : BB 6) (none, mk [] r (pairs A.reverse ++ [false]) (pairs B.reverse ++ [false]) [] [])
+  have e6 : Blk.run (TMC.B.pushC 1 false .done : BB 6) (none, mk [] r (pairs A.reverse ++ [false]) (pairs B.reverse ++ [false]) [] []) =
+      (none, mk [] (false :: r) (pairs A.reverse ++ [false]) (pairs B.reverse ++ [false]) [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e6] at h6
+  have h7 := movePairs_run (2 : Fin 6) [1] (by simp) (by simp) A.reverse [] none
+    (mk [] (false :: r) (pairs A.reverse ++ [false]) (pairs B.reverse ++ [false]) [] []) (by simp [mk])
+  have e7 : (fun k => if k = (2 : Fin 6) then ([] : List Bool) else if k ∈ [(1 : Fin 6)] then
+      pairs A.reverse.reverse ++ mk [] (false :: r) (pairs A.reverse ++ [false]) (pairs B.reverse ++ [false]) [] [] k
+      else mk [] (false :: r) (pairs A.reverse ++ [false]) (pairs B.reverse ++ [false]) [] [] k) =
+      mk [] (pairs A ++ false :: r) [] (pairs B.reverse ++ [false]) [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e7] at h7
+  have h8 := Run.blk (TMC.B.pushC 1 false .done : BB 6) (none, mk [] (pairs A ++ false :: r) [] (pairs B.reverse ++ [false]) [] [])
+  have e8 : Blk.run (TMC.B.pushC 1 false .done : BB 6) (none, mk [] (pairs A ++ false :: r) [] (pairs B.reverse ++ [false]) [] []) =
+      (none, mk [] (false :: (pairs A ++ false :: r)) [] (pairs B.reverse ++ [false]) [] []) := by
+    simp only [TMC.B.pushC, Blk.run]; congr 1; funext k; fin_cases k <;> simp [Function.update_apply, mk]
+  rw [e8] at h8
+  have h9 := movePairs_run (3 : Fin 6) [1] (by simp) (by simp) B.reverse [] none
+    (mk [] (false :: (pairs A ++ false :: r)) [] (pairs B.reverse ++ [false]) [] []) (by simp [mk])
+  have e9 : (fun k => if k = (3 : Fin 6) then ([] : List Bool) else if k ∈ [(1 : Fin 6)] then
+      pairs B.reverse.reverse ++ mk [] (false :: (pairs A ++ false :: r)) [] (pairs B.reverse ++ [false]) [] [] k
+      else mk [] (false :: (pairs A ++ false :: r)) [] (pairs B.reverse ++ [false]) [] [] k) =
+      mk [] (pairs B ++ false :: (pairs A ++ false :: r)) [] [] [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e9] at h9
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 (Run.seq h4 (Run.seq h5 (Run.seq h6 (Run.seq h7 (Run.seq h8 h9)))))))⟩
+  simp [mk]
+  omega
+
+theorem swapR_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × ℕ × List Bool => encodeNat q.1 ++ encodeNat q.2.1 ++ q.2.2) (fun p => (p.2.1, p.1, p.2.2)) := by
+  refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ swapP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 30) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := swapP_run (Nat.bits p.1) (Nat.bits p.2.1) p.2.2
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, List.append_assoc]
+  rw [enc_split, enc_split, enc_split, enc_split]
+  refine ⟨_, ?_, hr⟩
+  simp [encodeNat]
+  have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+  have h2 : (pairs (Nat.bits p.2.1)).length = 2 * (Nat.bits p.2.1).length := length_pairs _
+  simp [pairs] at h1 h2
+  omega
+
+/-- `(a, r) ↦ r` -/
+def dropP : BP 6 := .seq (movePairs 0 []) (.seq (moveTo 0 [2]) (moveTo 2 [1]))
+
+theorem dropR_polyTime : PEqualNP.Library.ComputableInPolyTime
+    (fun p : ℕ × List Bool => encodeNat p.1 ++ p.2) (fun r : List Bool => r) (fun p => p.2) := by
+  refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ dropP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 20) (fun p => ?_)
+  have h1 := movePairs_run (0 : Fin 6) [] (by simp) (by simp) (Nat.bits p.1) p.2 none
+    (mk (pairs (Nat.bits p.1) ++ false :: p.2) [] [] [] [] []) (by simp [mk])
+  have e1 : (fun k => if k = (0 : Fin 6) then p.2 else if k ∈ ([] : List (Fin 6)) then
+      pairs (Nat.bits p.1).reverse ++ mk (pairs (Nat.bits p.1) ++ false :: p.2) [] [] [] [] [] k
+      else mk (pairs (Nat.bits p.1) ++ false :: p.2) [] [] [] [] [] k) = mk p.2 [] [] [] [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e1] at h1
+  have h2 := moveTo_run (0 : Fin 6) [2] (by simp) (by simp) none (mk p.2 [] [] [] [] [])
+  have e2 : moveToS (0 : Fin 6) [2] (mk p.2 [] [] [] [] []) = mk [] [] p.2.reverse [] [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e2] at h2
+  have h3 := moveTo_run (2 : Fin 6) [1] (by simp) (by simp) none (mk [] [] p.2.reverse [] [] [])
+  have e3 : moveToS (2 : Fin 6) [1] (mk [] [] p.2.reverse [] [] []) = mk [] p.2 [] [] [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e3] at h3
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+  rw [enc_split]
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 h3)⟩
+  simp [mk]
+  have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+  simp [pairs] at h1 ⊢
+  omega
+
+/-- `r ↦ (k, r)` -/
+def pushP (k : ℕ) : BP 6 := .seq (moveTo 0 [2]) (.seq (moveTo 2 [1]) (.blk (pushL 1 (encodeNat k).reverse .done)))
+
+theorem pushR_polyTime (k : ℕ) : PEqualNP.Library.ComputableInPolyTime
+    (fun r : List Bool => r) (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun r => (k, r)) := by
+  refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (pushP k) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 10) (fun r => ?_)
+  have h1 := moveTo_run (0 : Fin 6) [2] (by simp) (by simp) none (mk r [] [] [] [] [])
+  have e1 : moveToS (0 : Fin 6) [2] (mk r [] [] [] [] []) = mk [] [] r.reverse [] [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e1] at h1
+  have h2 := moveTo_run (2 : Fin 6) [1] (by simp) (by simp) none (mk [] [] r.reverse [] [] [])
+  have e2 : moveToS (2 : Fin 6) [1] (mk [] [] r.reverse [] [] []) = mk [] r [] [] [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e2] at h2
+  have h3 := Run.blk (pushL 1 (encodeNat k).reverse .done) (none, mk [] r [] [] [] [])
+  rw [run_pushL] at h3
+  have e3 : Blk.run (Blk.done : BB 6) ((none : Option Bool), Function.update (mk [] r [] [] [] []) 1 ((encodeNat k).reverse.reverse ++ mk [] r [] [] [] [] 1)) =
+      (none, mk [] (encodeNat k ++ r) [] [] [] []) := by
+    simp only [Blk.run]; congr 1; funext j; fin_cases j <;> simp [mk, Function.update_apply]
+  rw [e3] at h3
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 h3)⟩
+  simp [mk]
+  omega
+
+end TMC.Stack
+
+#print axioms TMC.Stack.dupR_polyTime
+#print axioms TMC.Stack.swapR_polyTime
+#print axioms TMC.Stack.dropR_polyTime
+#print axioms TMC.Stack.pushR_polyTime
+end
+
+
+-- ==== PEqualNP.Library.Machines.Run
+section
+
+/-!
+# Running machines: generic facts
+
+Helper module (proofs only, no statement may use it).
+
+* iterating the step function from `none` stays at `none`;
+* a step-by-step simulation carries a run of one machine to a run of another;
+* a stack grows by at most a constant per step (`maxPush`), so the output of a machine is at
+  most the input length plus a constant times the number of steps;
+* the initial and the final configuration written with `Function.update`;
+* a polynomial with natural coefficients is monotone.
+-/
+
+namespace PEqualNP.Library.Machines
+
+open Turing
+
+theorem iterate_none {σ : Type} (f : σ → Option σ) (n : ℕ) :
+    (flip bind f)^[n] none = none := by
+  induction n with
+  | zero => rfl
+  | succ n ih => rw [Function.iterate_succ_apply]; exact ih
+
+/-- If every step of `f` is matched by a step of `g` through `emb`, a run of `f` is matched by a
+run of `g` of the same length. -/
+theorem simulate {σ τ : Type} (f : σ → Option σ) (g : τ → Option τ) (emb : σ → τ)
+    (h : ∀ c c', f c = some c' → g (emb c) = some (emb c')) :
+    ∀ (n : ℕ) (a b : σ), (flip bind f)^[n] (some a) = some b →
+      (flip bind g)^[n] (some (emb a)) = some (emb b) := by
+  intro n
+  induction n with
+  | zero =>
+    intro a b hab
+    have : a = b := Option.some.inj hab
+    rw [this]; rfl
+  | succ n ih =>
+    intro a b hab
+    rw [Function.iterate_succ_apply] at hab ⊢
+    cases hfa : f a with
+    | none =>
+      have e : flip bind f (some a) = none := hfa
+      rw [e, iterate_none] at hab
+      exact absurd hab (by simp)
+    | some c =>
+      have e : flip bind f (some a) = some c := hfa
+      have e' : flip bind g (some (emb a)) = some (emb c) := h a c hfa
+      rw [e] at hab
+      rw [e']
+      exact ih c b hab
+
+section pushes
+
+variable {K : Type} [DecidableEq K] {Γ : K → Type} {Λ σ : Type}
+
+/-- The largest number of pushes one run of a statement can make. -/
+def pushes : TM2.Stmt Γ Λ σ → ℕ
+  | .push _ _ q => pushes q + 1
+  | .peek _ _ q => pushes q
+  | .pop _ _ q => pushes q
+  | .load _ q => pushes q
+  | .branch _ q₁ q₂ => max (pushes q₁) (pushes q₂)
+  | .goto _ => 0
+  | .halt => 0
+
+theorem stepAux_length (q : TM2.Stmt Γ Λ σ) (v : σ) (S : ∀ k, List (Γ k)) (k : K) :
+    ((TM2.stepAux q v S).stk k).length ≤ (S k).length + pushes q := by
+  induction q generalizing v S with
+  | push k' f q ih =>
+    simp only [TM2.stepAux, pushes]
+    refine (ih _ _).trans ?_
+    by_cases h : k = k'
+    · subst h
+      rw [Function.update_self, List.length_cons]; omega
+    · rw [Function.update_of_ne h]; omega
+  | peek k' f q ih => exact ih _ _
+  | pop k' f q ih =>
+    simp only [TM2.stepAux, pushes]
+    refine (ih _ _).trans ?_
+    by_cases h : k = k'
+    · subst h
+      rw [Function.update_self, List.length_tail]; omega
+    · rw [Function.update_of_ne h]
+  | load a q ih => exact ih _ _
+  | branch f q₁ q₂ ih₁ ih₂ =>
+    simp only [TM2.stepAux, pushes]
+    cases f v
+    · exact (ih₂ v S).trans (by have := le_max_right (pushes q₁) (pushes q₂); omega)
+    · exact (ih₁ v S).trans (by have := le_max_left (pushes q₁) (pushes q₂); omega)
+  | goto f => simp [TM2.stepAux, pushes]
+  | halt => simp [TM2.stepAux, pushes]
+
+end pushes
+
+/-- The largest number of pushes one step of a machine can make. -/
+noncomputable def maxPush (tm : FinTM2) : ℕ :=
+  (@Finset.univ tm.Λ tm.ΛFin).sup fun l => pushes (tm.m l)
+
+theorem step_length (tm : FinTM2) (c c' : TM2.Cfg tm.Γ tm.Λ tm.σ)
+    (h : TM2.step tm.m c = some c') (k : tm.K) :
+    (c'.stk k).length ≤ (c.stk k).length + maxPush tm := by
+  obtain ⟨l, v, S⟩ := c
+  cases l with
+  | none => simp [TM2.step] at h
+  | some l =>
+    simp only [TM2.step, Option.some.injEq] at h
+    subst h
+    refine (stepAux_length _ _ _ _).trans ?_
+    have : pushes (tm.m l) ≤ maxPush tm :=
+      Finset.le_sup (f := fun l => pushes (tm.m l)) (@Finset.mem_univ tm.Λ tm.ΛFin l)
+    simpa using this
+
+theorem run_length (tm : FinTM2) (k : tm.K) :
+    ∀ (n : ℕ) (a b : TM2.Cfg tm.Γ tm.Λ tm.σ),
+      (flip bind (TM2.step tm.m))^[n] (some a) = some b →
+      (b.stk k).length ≤ (a.stk k).length + maxPush tm * n := by
+  intro n
+  induction n with
+  | zero =>
+    intro a b hab
+    have : a = b := Option.some.inj hab
+    rw [this]; simp
+  | succ n ih =>
+    intro a b hab
+    rw [Function.iterate_succ_apply] at hab
+    cases hfa : TM2.step tm.m a with
+    | none =>
+      have e : flip bind (TM2.step tm.m) (some a) = none := hfa
+      rw [e, iterate_none] at hab
+      exact absurd hab (by simp)
+    | some c =>
+      have e : flip bind (TM2.step tm.m) (some a) = some c := hfa
+      rw [e] at hab
+      have h1 := ih c b hab
+      have h2 := step_length tm a c hfa k
+      rw [Nat.mul_succ]; omega
+
+theorem initList_eq (tm : FinTM2) (s : List (tm.Γ tm.k₀)) :
+    initList tm s =
+      (⟨some tm.main, tm.initialState, Function.update (fun _ => []) tm.k₀ s⟩ :
+        TM2.Cfg tm.Γ tm.Λ tm.σ) := by
+  unfold initList
+  congr 1
+  funext k
+  by_cases h : k = tm.k₀
+  · subst h; simp
+  · simp [h]
+
+theorem haltList_eq (tm : FinTM2) (s : List (tm.Γ tm.k₁)) :
+    haltList tm s =
+      (⟨none, tm.initialState, Function.update (fun _ => []) tm.k₁ s⟩ :
+        TM2.Cfg tm.Γ tm.Λ tm.σ) := by
+  unfold haltList
+  congr 1
+  funext k
+  by_cases h : k = tm.k₁
+  · subst h; simp
+  · simp [h]
+
+theorem eval_mono (p : Polynomial ℕ) {x y : ℕ} (h : x ≤ y) : p.eval x ≤ p.eval y := by
+  induction p using Polynomial.induction_on' with
+  | add p q hp hq =>
+    rw [Polynomial.eval_add, Polynomial.eval_add]; exact add_le_add hp hq
+  | monomial d c =>
+    rw [Polynomial.eval_monomial, Polynomial.eval_monomial]
+    exact Nat.mul_le_mul_left _ (Nat.pow_le_pow_left h _)
+
+end PEqualNP.Library.Machines
+end
+
+
+-- ==== PEqualNP.Library.Machines.Compose
+section
+
+/-!
+# Running one machine after another
+
+Helper module (proofs only, no statement may use it).
+
+Given machines `M1` and `M2` and a map `φ` from the output alphabet of `M1` to the input alphabet
+of `M2`, `comp M1 M2 φ d` keeps the stacks of both machines side by side, plus one temporary
+stack. It runs `M1`; where `M1` would halt it moves the output stack of `M1` onto the temporary
+stack (which reverses it) and from there onto the input stack of `M2` (which restores the order),
+translating each symbol by `φ`; then it runs `M2`.
+
+A push needs a total function from the internal state to the symbol pushed, so the transfer
+needs some symbol `d` of the input alphabet of `M2` as a default that is never actually written.
+When that alphabet is empty there is nothing to move and the transfer is a single jump.
+-/
+
+namespace PEqualNP.Library.Machines
+
+open Turing
+
+section update
+
+variable {ι : Type} [DecidableEq ι] {β : ι → Type}
+
+theorem update3_fst (E : ∀ i, β i) {a b c : ι} (hab : a ≠ b) (hac : a ≠ c)
+    (x x' : β a) (y : β b) (z : β c) :
+    Function.update (Function.update (Function.update (Function.update E a x) b y) c z) a x' =
+      Function.update (Function.update (Function.update E a x') b y) c z := by
+  rw [Function.update_comm hac.symm, Function.update_comm hab.symm, Function.update_idem]
+
+theorem update3_snd (E : ∀ i, β i) {a b c : ι} (hbc : b ≠ c)
+    (x : β a) (y y' : β b) (z : β c) :
+    Function.update (Function.update (Function.update (Function.update E a x) b y) c z) b y' =
+      Function.update (Function.update (Function.update E a x) b y') c z := by
+  rw [Function.update_comm hbc.symm, Function.update_idem]
+
+end update
+
+variable (M1 M2 : FinTM2)
+
+/-- The stacks: one temporary stack, the stacks of `M1`, the stacks of `M2`. -/
+abbrev CK : Type := Option (M1.K ⊕ M2.K)
+
+/-- The stack alphabets. The temporary stack holds input symbols of `M2`. -/
+@[reducible] def CΓ : CK M1 M2 → Type
+  | none => M2.Γ M2.k₀
+  | some (Sum.inl k) => M1.Γ k
+  | some (Sum.inr k) => M2.Γ k
+
+/-- The labels: those of `M1`, those of `M2`, and the two transfer loops. -/
+abbrev CΛ : Type := M1.Λ ⊕ M2.Λ ⊕ Bool
+
+/-- The internal state: that of `M1`, that of `M2`, and one symbol in transit. -/
+abbrev Cσ : Type := M1.σ × M2.σ × Option (M2.Γ M2.k₀)
+
+variable {M1 M2}
+
+/-- A statement of `M1` inside the composite. Halting becomes a jump to the transfer. -/
+def tr1 : TM2.Stmt M1.Γ M1.Λ M1.σ → TM2.Stmt (CΓ M1 M2) (CΛ M1 M2) (Cσ M1 M2)
+  | .push k f q => .push (some (Sum.inl k)) (fun s => f s.1) (tr1 q)
+  | .peek k f q => .peek (some (Sum.inl k)) (fun s o => (f s.1 o, s.2)) (tr1 q)
+  | .pop k f q => .pop (some (Sum.inl k)) (fun s o => (f s.1 o, s.2)) (tr1 q)
+  | .load a q => .load (fun s => (a s.1, s.2)) (tr1 q)
+  | .branch f q₁ q₂ => .branch (fun s => f s.1) (tr1 q₁) (tr1 q₂)
+  | .goto f => .goto (fun s => Sum.inl (f s.1))
+  | .halt => .goto (fun _ => Sum.inr (Sum.inr false))
+
+/-- A statement of `M2` inside the composite. -/
+def tr2 : TM2.Stmt M2.Γ M2.Λ M2.σ → TM2.Stmt (CΓ M1 M2) (CΛ M1 M2) (Cσ M1 M2)
+  | .push k f q => .push (some (Sum.inr k)) (fun s => f s.2.1) (tr2 q)
+  | .peek k f q => .peek (some (Sum.inr k)) (fun s o => (s.1, f s.2.1 o, s.2.2)) (tr2 q)
+  | .pop k f q => .pop (some (Sum.inr k)) (fun s o => (s.1, f s.2.1 o, s.2.2)) (tr2 q)
+  | .load a q => .load (fun s => (s.1, a s.2.1, s.2.2)) (tr2 q)
+  | .branch f q₁ q₂ => .branch (fun s => f s.2.1) (tr2 q₁) (tr2 q₂)
+  | .goto f => .goto (fun s => Sum.inr (Sum.inl (f s.2.1)))
+  | .halt => .halt
+
+variable (M1 M2)
+
+/-- First transfer loop: output stack of `M1` to the temporary stack. -/
+def tA (φ : M1.Γ M1.k₁ → M2.Γ M2.k₀) :
+    Option (M2.Γ M2.k₀) → TM2.Stmt (CΓ M1 M2) (CΛ M1 M2) (Cσ M1 M2)
+  | none => .goto (fun _ => Sum.inr (Sum.inl M2.main))
+  | some d =>
+    .pop (some (Sum.inl M1.k₁)) (fun s o => (s.1, s.2.1, o.map φ))
+      (.branch (fun s => s.2.2.isSome)
+        (.push none (fun s => s.2.2.getD d) (.goto fun _ => Sum.inr (Sum.inr false)))
+        (.goto fun _ => Sum.inr (Sum.inr true)))
+
+/-- Second transfer loop: the temporary stack to the input stack of `M2`. -/
+def tB : Option (M2.Γ M2.k₀) → TM2.Stmt (CΓ M1 M2) (CΛ M1 M2) (Cσ M1 M2)
+  | none => .goto (fun _ => Sum.inr (Sum.inl M2.main))
+  | some d =>
+    .pop none (fun s o => (s.1, s.2.1, o))
+      (.branch (fun s => s.2.2.isSome)
+        (.push (some (Sum.inr M2.k₀)) (fun s => s.2.2.getD d)
+          (.goto fun _ => Sum.inr (Sum.inr true)))
+        (.goto fun _ => Sum.inr (Sum.inl M2.main)))
+
+/-- The program of the composite. -/
+def prog (φ : M1.Γ M1.k₁ → M2.Γ M2.k₀) (d : Option (M2.Γ M2.k₀)) :
+    CΛ M1 M2 → TM2.Stmt (CΓ M1 M2) (CΛ M1 M2) (Cσ M1 M2)
+  | Sum.inl l => tr1 (M1.m l)
+  | Sum.inr (Sum.inl l) => tr2 (M2.m l)
+  | Sum.inr (Sum.inr false) => tA M1 M2 φ d
+  | Sum.inr (Sum.inr true) => tB M1 M2 d
+
+/-- The composite machine. -/
+def comp (φ : M1.Γ M1.k₁ → M2.Γ M2.k₀) (d : Option (M2.Γ M2.k₀)) : FinTM2 :=
+  haveI := M1.kFin
+  haveI := M2.kFin
+  haveI := M1.ΛFin
+  haveI := M2.ΛFin
+  haveI := M1.σFin
+  haveI := M2.σFin
+  haveI := M2.Γk₀Fin
+  { K := CK M1 M2
+    k₀ := some (Sum.inl M1.k₀)
+    k₁ := some (Sum.inr M2.k₁)
+    Γ := CΓ M1 M2
+    Λ := CΛ M1 M2
+    main := Sum.inl M1.main
+    σ := Cσ M1 M2
+    initialState := (M1.initialState, M2.initialState, none)
+    Γk₀Fin := M1.Γk₀Fin
+    m := prog M1 M2 φ d }
+
+variable {M1 M2}
+
+/-- The stacks of `M1` inside the composite, everything else empty. -/
+def embStk1 (S : ∀ k, List (M1.Γ k)) : ∀ k, List (CΓ M1 M2 k)
+  | none => []
+  | some (Sum.inl k) => S k
+  | some (Sum.inr _) => []
+
+/-- The stacks of `M2` inside the composite, everything else empty. -/
+def embStk2 (S : ∀ k, List (M2.Γ k)) : ∀ k, List (CΓ M1 M2 k)
+  | none => []
+  | some (Sum.inl _) => []
+  | some (Sum.inr k) => S k
+
+theorem embStk1_update (S : ∀ k, List (M1.Γ k)) (k : M1.K) (x : List (M1.Γ k)) :
+    (embStk1 (Function.update S k x) : ∀ k, List (CΓ M1 M2 k)) =
+      Function.update (embStk1 S) (some (Sum.inl k)) x := by
+  funext j
+  rcases j with _ | j | j
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · by_cases h : j = k
+    · subst h
+      rw [Function.update_self]
+      show Function.update S j x j = x
+      rw [Function.update_self]
+    · rw [Function.update_of_ne (by simpa using h)]
+      show Function.update S k x j = S j
+      rw [Function.update_of_ne h]
+  · rw [Function.update_of_ne (by simp)]; rfl
+
+theorem embStk2_update (S : ∀ k, List (M2.Γ k)) (k : M2.K) (x : List (M2.Γ k)) :
+    (embStk2 (Function.update S k x) : ∀ k, List (CΓ M1 M2 k)) =
+      Function.update (embStk2 S) (some (Sum.inr k)) x := by
+  funext j
+  rcases j with _ | j | j
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · by_cases h : j = k
+    · subst h
+      rw [Function.update_self]
+      show Function.update S j x j = x
+      rw [Function.update_self]
+    · rw [Function.update_of_ne (by simpa using h)]
+      show Function.update S k x j = S j
+      rw [Function.update_of_ne h]
+
+theorem embStk1_nil :
+    (embStk1 (fun _ => []) : ∀ k, List (CΓ M1 M2 k)) = fun _ => [] := by
+  funext j; rcases j with _ | j | j <;> rfl
+
+theorem embStk2_nil :
+    (embStk2 (fun _ => []) : ∀ k, List (CΓ M1 M2 k)) = fun _ => [] := by
+  funext j; rcases j with _ | j | j <;> rfl
+
+/-- A configuration of `M1` inside the composite; a halted `M1` stands at the transfer. -/
+def emb1 (w : M2.σ × Option (M2.Γ M2.k₀)) (c : TM2.Cfg M1.Γ M1.Λ M1.σ) :
+    TM2.Cfg (CΓ M1 M2) (CΛ M1 M2) (Cσ M1 M2) :=
+  ⟨some (c.l.elim (Sum.inr (Sum.inr false)) Sum.inl), (c.var, w), embStk1 c.stk⟩
+
+/-- A configuration of `M2` inside the composite. -/
+def emb2 (u : M1.σ) (b : Option (M2.Γ M2.k₀)) (c : TM2.Cfg M2.Γ M2.Λ M2.σ) :
+    TM2.Cfg (CΓ M1 M2) (CΛ M1 M2) (Cσ M1 M2) :=
+  ⟨c.l.map (fun l => Sum.inr (Sum.inl l)), (u, c.var, b), embStk2 c.stk⟩
+
+theorem sim1 (w : M2.σ × Option (M2.Γ M2.k₀)) (q : TM2.Stmt M1.Γ M1.Λ M1.σ) (v : M1.σ)
+    (S : ∀ k, List (M1.Γ k)) :
+    TM2.stepAux (tr1 q) ((v, w) : Cσ M1 M2) (embStk1 S) = emb1 w (TM2.stepAux q v S) := by
+  induction q generalizing v S with
+  | push k f q ih =>
+    have := ih v (Function.update S k (f v :: S k))
+    rw [embStk1_update] at this
+    exact this
+  | peek k f q ih => exact ih _ _
+  | pop k f q ih =>
+    have := ih (f v (S k).head?) (Function.update S k (S k).tail)
+    rw [embStk1_update] at this
+    exact this
+  | load a q ih => exact ih _ _
+  | branch f q₁ q₂ ih₁ ih₂ =>
+    simp only [tr1, TM2.stepAux]
+    cases f v
+    · exact ih₂ v S
+    · exact ih₁ v S
+  | goto f => rfl
+  | halt => rfl
+
+theorem sim2 (u : M1.σ) (b : Option (M2.Γ M2.k₀)) (q : TM2.Stmt M2.Γ M2.Λ M2.σ) (v : M2.σ)
+    (S : ∀ k, List (M2.Γ k)) :
+    TM2.stepAux (tr2 q) ((u, v, b) : Cσ M1 M2) (embStk2 S) = emb2 u b (TM2.stepAux q v S) := by
+  induction q generalizing v S with
+  | push k f q ih =>
+    have := ih v (Function.update S k (f v :: S k))
+    rw [embStk2_update] at this
+    exact this
+  | peek k f q ih => exact ih _ _
+  | pop k f q ih =>
+    have := ih (f v (S k).head?) (Function.update S k (S k).tail)
+    rw [embStk2_update] at this
+    exact this
+  | load a q ih => exact ih _ _
+  | branch f q₁ q₂ ih₁ ih₂ =>
+    simp only [tr2, TM2.stepAux]
+    cases f v
+    · exact ih₂ v S
+    · exact ih₁ v S
+  | goto f => rfl
+  | halt => rfl
+
+variable (φ : M1.Γ M1.k₁ → M2.Γ M2.k₀) (d : Option (M2.Γ M2.k₀))
+
+theorem step1 (w : M2.σ × Option (M2.Γ M2.k₀)) (c c' : TM2.Cfg M1.Γ M1.Λ M1.σ)
+    (h : TM2.step M1.m c = some c') :
+    TM2.step (prog M1 M2 φ d) (emb1 w c) = some (emb1 w c') := by
+  obtain ⟨l, v, S⟩ := c
+  cases l with
+  | none => simp [TM2.step] at h
+  | some l =>
+    simp only [TM2.step, Option.some.injEq] at h
+    subst h
+    exact congrArg some (sim1 w (M1.m l) v S)
+
+theorem step2 (u : M1.σ) (b : Option (M2.Γ M2.k₀)) (c c' : TM2.Cfg M2.Γ M2.Λ M2.σ)
+    (h : TM2.step M2.m c = some c') :
+    TM2.step (prog M1 M2 φ d) (emb2 u b c) = some (emb2 u b c') := by
+  obtain ⟨l, v, S⟩ := c
+  cases l with
+  | none => simp [TM2.step] at h
+  | some l =>
+    simp only [TM2.step, Option.some.injEq] at h
+    subst h
+    exact congrArg some (sim2 u b (M2.m l) v S)
+
+/-- The stacks during the transfer: output of `M1`, temporary, input of `M2`. -/
+def st (l : List (M1.Γ M1.k₁)) (t u : List (M2.Γ M2.k₀)) : ∀ k, List (CΓ M1 M2 k) :=
+  Function.update (Function.update (Function.update (fun _ => [])
+    (some (Sum.inl M1.k₁)) l) none t) (some (Sum.inr M2.k₀)) u
+
+theorem st_fst (l : List (M1.Γ M1.k₁)) (t u : List (M2.Γ M2.k₀)) :
+    (st l t u : ∀ k, List (CΓ M1 M2 k)) (some (Sum.inl M1.k₁)) = l := by
+  unfold st
+  rw [Function.update_of_ne (by simp), Function.update_of_ne (by simp), Function.update_self]
+
+theorem st_snd (l : List (M1.Γ M1.k₁)) (t u : List (M2.Γ M2.k₀)) :
+    (st l t u : ∀ k, List (CΓ M1 M2 k)) none = t := by
+  unfold st
+  rw [Function.update_of_ne (by simp), Function.update_self]
+
+theorem st_thd (l : List (M1.Γ M1.k₁)) (t u : List (M2.Γ M2.k₀)) :
+    (st l t u : ∀ k, List (CΓ M1 M2 k)) (some (Sum.inr M2.k₀)) = u := by
+  unfold st
+  rw [Function.update_self]
+
+theorem st_set_fst (l l' : List (M1.Γ M1.k₁)) (t u : List (M2.Γ M2.k₀)) :
+    Function.update (st l t u : ∀ k, List (CΓ M1 M2 k)) (some (Sum.inl M1.k₁)) l' = st l' t u :=
+  update3_fst _ (by simp) (by simp) _ _ _ _
+
+theorem st_set_snd (l : List (M1.Γ M1.k₁)) (t t' u : List (M2.Γ M2.k₀)) :
+    Function.update (st l t u : ∀ k, List (CΓ M1 M2 k)) none t' = st l t' u :=
+  update3_snd _ (by simp) _ _ _ _
+
+theorem st_set_thd (l : List (M1.Γ M1.k₁)) (t u u' : List (M2.Γ M2.k₀)) :
+    Function.update (st l t u : ∀ k, List (CΓ M1 M2 k)) (some (Sum.inr M2.k₀)) u' = st l t u' :=
+  Function.update_idem _ _ _
+
+theorem st_start (l : List (M1.Γ M1.k₁)) :
+    (st l [] [] : ∀ k, List (CΓ M1 M2 k)) =
+      Function.update (fun _ => [] : ∀ k, List (CΓ M1 M2 k)) (some (Sum.inl M1.k₁)) l := by
+  unfold st
+  rw [Function.update_eq_self_iff.mpr, Function.update_eq_self_iff.mpr]
+  · rw [Function.update_of_ne (by simp)]
+  · rw [Function.update_of_ne (by simp), Function.update_of_ne (by simp)]
+
+theorem st_end (u : List (M2.Γ M2.k₀)) :
+    (st [] [] u : ∀ k, List (CΓ M1 M2 k)) =
+      Function.update (fun _ => [] : ∀ k, List (CΓ M1 M2 k)) (some (Sum.inr M2.k₀)) u := by
+  unfold st
+  congr 1
+  rw [Function.update_eq_self_iff.mpr, Function.update_eq_self_iff.mpr]
+  · rfl
+  · rw [Function.update_of_ne (by simp)]
+
+end PEqualNP.Library.Machines
+end
+
+
+-- ==== PEqualNP.Library.Machines.ComposeRun
+section
+
+/-!
+# The composite machine computes the composition in polynomial time
+
+Helper module (proofs only, no statement may use it). The run of `comp M1 M2 φ d` is the run of
+`M1`, then the two transfer loops, then the run of `M2`. The output of `M1` is no longer than the
+input plus `maxPush M1` per step, which keeps the whole run polynomial.
+-/
+
+namespace PEqualNP.Library.Machines
+
+open Turing
+
+variable {M1 M2 : FinTM2} (φ : M1.Γ M1.k₁ → M2.Γ M2.k₀)
+
+/-- Configurations of the composite. -/
+abbrev CCfg (M1 M2 : FinTM2) : Type := TM2.Cfg (CΓ M1 M2) (CΛ M1 M2) (Cσ M1 M2)
+
+theorem stepA_cons (dd : M2.Γ M2.k₀) (v1 : M1.σ) (v2 : M2.σ) (b : Option (M2.Γ M2.k₀))
+    (x : M1.Γ M1.k₁) (l : List (M1.Γ M1.k₁)) (t u : List (M2.Γ M2.k₀)) :
+    TM2.step (prog M1 M2 φ (some dd))
+        (⟨some (Sum.inr (Sum.inr false)), (v1, v2, b), st (x :: l) t u⟩ : CCfg M1 M2) =
+      some ⟨some (Sum.inr (Sum.inr false)), (v1, v2, some (φ x)), st l (φ x :: t) u⟩ := by
+  simp only [TM2.step, prog, tA, TM2.stepAux]
+  rw [st_fst]
+  simp only [List.head?_cons, List.tail_cons, Option.map_some, Option.isSome_some, Bool.cond_true,
+    Option.getD_some]
+  rw [st_set_fst, st_snd, st_set_snd]
+
+theorem stepA_nil (dd : M2.Γ M2.k₀) (v1 : M1.σ) (v2 : M2.σ) (b : Option (M2.Γ M2.k₀))
+    (t u : List (M2.Γ M2.k₀)) :
+    TM2.step (prog M1 M2 φ (some dd))
+        (⟨some (Sum.inr (Sum.inr false)), (v1, v2, b), st [] t u⟩ : CCfg M1 M2) =
+      some ⟨some (Sum.inr (Sum.inr true)), (v1, v2, none), st [] t u⟩ := by
+  simp only [TM2.step, prog, tA, TM2.stepAux]
+  rw [st_fst]
+  simp only [List.head?_nil, List.tail_nil, Option.map_none, Option.isSome_none, Bool.cond_false]
+  rw [st_set_fst]
+
+theorem stepB_cons (dd : M2.Γ M2.k₀) (v1 : M1.σ) (v2 : M2.σ) (b : Option (M2.Γ M2.k₀))
+    (x : M2.Γ M2.k₀) (t u : List (M2.Γ M2.k₀)) :
+    TM2.step (prog M1 M2 φ (some dd))
+        (⟨some (Sum.inr (Sum.inr true)), (v1, v2, b), st [] (x :: t) u⟩ : CCfg M1 M2) =
+      some ⟨some (Sum.inr (Sum.inr true)), (v1, v2, some x), st [] t (x :: u)⟩ := by
+  simp only [TM2.step, prog, tB, TM2.stepAux]
+  rw [st_snd]
+  simp only [List.head?_cons, List.tail_cons, Option.isSome_some, Bool.cond_true, Option.getD_some]
+  rw [st_set_snd, st_thd, st_set_thd]
+
+theorem stepB_nil (dd : M2.Γ M2.k₀) (v1 : M1.σ) (v2 : M2.σ) (b : Option (M2.Γ M2.k₀))
+    (u : List (M2.Γ M2.k₀)) :
+    TM2.step (prog M1 M2 φ (some dd))
+        (⟨some (Sum.inr (Sum.inr true)), (v1, v2, b), st [] [] u⟩ : CCfg M1 M2) =
+      some ⟨some (Sum.inr (Sum.inl M2.main)), (v1, v2, none), st [] [] u⟩ := by
+  simp only [TM2.step, prog, tB, TM2.stepAux]
+  rw [st_snd]
+  simp only [List.head?_nil, List.tail_nil, Option.isSome_none, Bool.cond_false]
+  rw [st_set_snd]
+
+theorem loopA (dd : M2.Γ M2.k₀) (v1 : M1.σ) (v2 : M2.σ) (u : List (M2.Γ M2.k₀)) :
+    ∀ (l : List (M1.Γ M1.k₁)) (t : List (M2.Γ M2.k₀)) (b : Option (M2.Γ M2.k₀)),
+      (flip bind (TM2.step (prog M1 M2 φ (some dd))))^[l.length + 1]
+          (some (⟨some (Sum.inr (Sum.inr false)), (v1, v2, b), st l t u⟩ : CCfg M1 M2)) =
+        some ⟨some (Sum.inr (Sum.inr true)), (v1, v2, none), st [] ((l.map φ).reverse ++ t) u⟩ := by
+  intro l
+  induction l with
+  | nil => intro t b; exact stepA_nil φ dd v1 v2 b t u
+  | cons x l ih =>
+    intro t b
+    rw [List.length_cons, Function.iterate_succ_apply]
+    have e : flip bind (TM2.step (prog M1 M2 φ (some dd)))
+        (some (⟨some (Sum.inr (Sum.inr false)), (v1, v2, b), st (x :: l) t u⟩ : CCfg M1 M2)) =
+        some ⟨some (Sum.inr (Sum.inr false)), (v1, v2, some (φ x)), st l (φ x :: t) u⟩ :=
+      stepA_cons φ dd v1 v2 b x l t u
+    rw [e, ih]
+    simp
+
+theorem loopB (dd : M2.Γ M2.k₀) (v1 : M1.σ) (v2 : M2.σ) :
+    ∀ (t u : List (M2.Γ M2.k₀)) (b : Option (M2.Γ M2.k₀)),
+      (flip bind (TM2.step (prog M1 M2 φ (some dd))))^[t.length + 1]
+          (some (⟨some (Sum.inr (Sum.inr true)), (v1, v2, b), st [] t u⟩ : CCfg M1 M2)) =
+        some ⟨some (Sum.inr (Sum.inl M2.main)), (v1, v2, none), st [] [] (t.reverse ++ u)⟩ := by
+  intro t
+  induction t with
+  | nil => intro u b; exact stepB_nil φ dd v1 v2 b u
+  | cons x t ih =>
+    intro u b
+    rw [List.length_cons, Function.iterate_succ_apply]
+    have e : flip bind (TM2.step (prog M1 M2 φ (some dd)))
+        (some (⟨some (Sum.inr (Sum.inr true)), (v1, v2, b), st [] (x :: t) u⟩ : CCfg M1 M2)) =
+        some ⟨some (Sum.inr (Sum.inr true)), (v1, v2, some x), st [] t (x :: u)⟩ :=
+      stepB_cons φ dd v1 v2 b x t u
+    rw [e, ih]
+    simp
+
+/-- The transfer: from a halted `M1` to a fresh `M2`, in at most `2 * length + 2` steps. -/
+theorem transfer (d : Option (M2.Γ M2.k₀)) (hd : d = none → IsEmpty (M2.Γ M2.k₀))
+    (v1 : M1.σ) (v2 : M2.σ) (o : List (M1.Γ M1.k₁)) :
+    ∃ n, n ≤ 2 * o.length + 2 ∧
+      (flip bind (TM2.step (prog M1 M2 φ d)))^[n]
+          (some (⟨some (Sum.inr (Sum.inr false)), (v1, v2, none),
+            Function.update (fun _ => [] : ∀ k, List (CΓ M1 M2 k)) (some (Sum.inl M1.k₁)) o⟩ :
+            CCfg M1 M2)) =
+        some ⟨some (Sum.inr (Sum.inl M2.main)), (v1, v2, none),
+          Function.update (fun _ => [] : ∀ k, List (CΓ M1 M2 k)) (some (Sum.inr M2.k₀))
+            (o.map φ)⟩ := by
+  cases d with
+  | none =>
+    have := hd rfl
+    have ho : o = [] := by
+      cases o with
+      | nil => rfl
+      | cons x _ => exact (IsEmpty.false (φ x)).elim
+    subst ho
+    refine ⟨1, by omega, ?_⟩
+    show some _ = some _
+    simp only [prog, tA, TM2.stepAux, List.map_nil]
+    rw [Function.update_eq_self_iff.mpr rfl, Function.update_eq_self_iff.mpr rfl]
+  | some dd =>
+    refine ⟨((o.map φ).reverse ++ []).length + 1 + (o.length + 1), by simp; omega, ?_⟩
+    rw [Function.iterate_add_apply, ← st_start, loopA, loopB, ← st_end]
+    simp
+
+theorem emb1_init (d : Option (M2.Γ M2.k₀)) (i : List (M1.Γ M1.k₀)) :
+    emb1 (M2.initialState, none) (initList M1 i) = initList (comp M1 M2 φ d) i := by
+  rw [initList_eq]
+  refine Eq.trans ?_ (initList_eq (comp M1 M2 φ d) i).symm
+  show (⟨_, _, embStk1 _⟩ : CCfg M1 M2) = _
+  rw [embStk1_update, embStk1_nil]
+  rfl
+
+theorem emb1_halt (w : M2.σ × Option (M2.Γ M2.k₀)) (o : List (M1.Γ M1.k₁)) :
+    emb1 w (haltList M1 o) =
+      (⟨some (Sum.inr (Sum.inr false)), (M1.initialState, w),
+        Function.update (fun _ => [] : ∀ k, List (CΓ M1 M2 k)) (some (Sum.inl M1.k₁)) o⟩ :
+        CCfg M1 M2) := by
+  rw [haltList_eq]
+  show (⟨_, _, embStk1 _⟩ : CCfg M1 M2) = _
+  rw [embStk1_update, embStk1_nil]
+  rfl
+
+theorem emb2_init (u : M1.σ) (i : List (M2.Γ M2.k₀)) :
+    emb2 u none (initList M2 i) =
+      (⟨some (Sum.inr (Sum.inl M2.main)), (u, M2.initialState, none),
+        Function.update (fun _ => [] : ∀ k, List (CΓ M1 M2 k)) (some (Sum.inr M2.k₀)) i⟩ :
+        CCfg M1 M2) := by
+  rw [initList_eq]
+  show (⟨_, _, embStk2 _⟩ : CCfg M1 M2) = _
+  rw [embStk2_update, embStk2_nil]
+  rfl
+
+theorem emb2_halt (d : Option (M2.Γ M2.k₀)) (o : List (M2.Γ M2.k₁)) :
+    emb2 M1.initialState none (haltList M2 o) = haltList (comp M1 M2 φ d) o := by
+  rw [haltList_eq]
+  refine Eq.trans ?_ (haltList_eq (comp M1 M2 φ d) o).symm
+  show (⟨_, _, embStk2 _⟩ : CCfg M1 M2) = _
+  rw [embStk2_update, embStk2_nil]
+  rfl
+
+/-- The run of the composite, with its length. -/
+theorem comp_run (d : Option (M2.Γ M2.k₀)) (hd : d = none → IsEmpty (M2.Γ M2.k₀))
+    (i : List (M1.Γ M1.k₀)) (o1 : List (M1.Γ M1.k₁)) (o2 : List (M2.Γ M2.k₁)) (s1 s2 : ℕ)
+    (h1 : (flip bind (TM2.step M1.m))^[s1] (some (initList M1 i)) = some (haltList M1 o1))
+    (h2 : (flip bind (TM2.step M2.m))^[s2] (some (initList M2 (o1.map φ))) =
+      some (haltList M2 o2)) :
+    ∃ n, n ≤ s1 + (2 * o1.length + 2) + s2 ∧ o1.length ≤ i.length + maxPush M1 * s1 ∧
+      (flip bind (TM2.step (prog M1 M2 φ d)))^[n] (some (initList (comp M1 M2 φ d) i)) =
+        some (haltList (comp M1 M2 φ d) o2) := by
+  have p1 := simulate (TM2.step M1.m) (TM2.step (prog M1 M2 φ d))
+    (emb1 (M2.initialState, none)) (step1 φ d _) s1 _ _ h1
+  rw [emb1_init φ d, emb1_halt] at p1
+  obtain ⟨nt, hnt, pt⟩ := transfer φ d hd M1.initialState M2.initialState o1
+  have p2 := simulate (TM2.step M2.m) (TM2.step (prog M1 M2 φ d))
+    (emb2 M1.initialState none) (step2 φ d _ _) s2 _ _ h2
+  rw [emb2_init, emb2_halt φ d] at p2
+  refine ⟨s2 + (nt + s1), by omega, ?_, ?_⟩
+  · have := run_length M1 M1.k₁ s1 _ _ h1
+    rw [haltList_eq, initList_eq] at this
+    simp only [Function.update_self] at this
+    refine this.trans (Nat.add_le_add_right ?_ _)
+    by_cases h : M1.k₁ = M1.k₀
+    · rw [h, Function.update_self]
+    · rw [Function.update_of_ne h]; simp
+  · rw [Function.iterate_add_apply, Function.iterate_add_apply, p1, pt, p2]
+    rfl
+
+/-- Polynomial-time computable functions compose. -/
+theorem comp_polyTime {α β γ αΓ βΓ γΓ : Type} (ea : α → List αΓ) (eb : β → List βΓ)
+    (ec : γ → List γΓ) (f : α → β) (g : β → γ) (c1 : TM2ComputableInPolyTime ea eb f)
+    (c2 : TM2ComputableInPolyTime eb ec g) :
+    Nonempty (TM2ComputableInPolyTime ea ec (fun a => g (f a))) := by
+  classical
+  let φ : c1.tm.Γ c1.tm.k₁ → c2.tm.Γ c2.tm.k₀ :=
+    fun x => c2.inputAlphabet.invFun (c1.outputAlphabet x)
+  let d : Option (c2.tm.Γ c2.tm.k₀) :=
+    if h : Nonempty (c2.tm.Γ c2.tm.k₀) then some (Classical.choice h) else none
+  have hd : d = none → IsEmpty (c2.tm.Γ c2.tm.k₀) := by
+    intro h
+    by_cases hn : Nonempty (c2.tm.Γ c2.tm.k₀)
+    · simp [d, hn] at h
+    · exact not_nonempty_iff.mp hn
+  let T : Polynomial ℕ :=
+    c1.time + (Polynomial.C 2 * (Polynomial.X + Polynomial.C (maxPush c1.tm) * c1.time) +
+      Polynomial.C 2) +
+      c2.time.comp (Polynomial.X + Polynomial.C (maxPush c1.tm) * c1.time)
+  have key : ∀ a, ∃ n, n ≤ T.eval (ea a).length ∧
+      (flip bind (TM2.step (prog c1.tm c2.tm φ d)))^[n]
+          (some (initList (comp c1.tm c2.tm φ d) (List.map c1.inputAlphabet.invFun (ea a)))) =
+        some (haltList (comp c1.tm c2.tm φ d)
+          (List.map c2.outputAlphabet.invFun (ec (g (f a))))) := by
+    intro a
+    have r1 := c1.outputsFun a
+    have r2 := c2.outputsFun (f a)
+    have hφ : (List.map c1.outputAlphabet.invFun (eb (f a))).map φ =
+        List.map c2.inputAlphabet.invFun (eb (f a)) := by
+      rw [List.map_map]
+      refine List.map_congr_left fun y _ => ?_
+      show c2.inputAlphabet.invFun (c1.outputAlphabet (c1.outputAlphabet.invFun y)) = _
+      exact congrArg _ (c1.outputAlphabet.right_inv y)
+    have h2 : (flip bind (TM2.step c2.tm.m))^[r2.steps]
+        (some (initList c2.tm ((List.map c1.outputAlphabet.invFun (eb (f a))).map φ))) =
+        some (haltList c2.tm (List.map c2.outputAlphabet.invFun (ec (g (f a))))) := by
+      rw [hφ]; exact r2.evals_in_steps
+    obtain ⟨n, hn, hlen, hrun⟩ := comp_run φ d hd _ _ _ r1.steps r2.steps r1.evals_in_steps h2
+    refine ⟨n, hn.trans ?_, hrun⟩
+    have b1 := r1.steps_le_m
+    have b2 := r2.steps_le_m
+    simp only [List.length_map] at hlen
+    have hmul : maxPush c1.tm * r1.steps ≤
+        maxPush c1.tm * Polynomial.eval (ea a).length c1.time := Nat.mul_le_mul_left _ b1
+    have b3 : Polynomial.eval (eb (f a)).length c2.time ≤
+        Polynomial.eval ((ea a).length + maxPush c1.tm * Polynomial.eval (ea a).length c1.time)
+          c2.time := eval_mono _ (by omega)
+    simp only [T, Polynomial.eval_add, Polynomial.eval_mul, Polynomial.eval_C,
+      Polynomial.eval_X, Polynomial.eval_comp, List.length_map]
+    omega
+  exact ⟨{
+    tm := comp c1.tm c2.tm φ d
+    inputAlphabet := c1.inputAlphabet
+    outputAlphabet := c2.outputAlphabet
+    time := T
+    outputsFun := fun a =>
+      ⟨⟨Classical.choose (key a), (Classical.choose_spec (key a)).2⟩,
+        (Classical.choose_spec (key a)).1⟩ }⟩
+
+end PEqualNP.Library.Machines
+end
+
+
+
+/-! Chaining calculator operations: re-typing (same machine, new typed view) and composition. -/
+
+namespace TMC.Pipeline
+open PEqualNP.CircuitLowerBounds
+
+/-- Re-typing: a machine computing `f` w.r.t. `ea, eb` also computes `f'` w.r.t. `ea', eb'`
+whenever the strings agree. -/
+theorem retype {α α' β β' αΓ βΓ : Type} {ea : α → List αΓ} {eb : β → List βΓ} {f : α → β}
+    (ea' : α' → List αΓ) (eb' : β' → List βΓ) (f' : α' → β') (φ : α' → α)
+    (hin : ∀ x, ea' x = ea (φ x)) (hout : ∀ x, eb' (f' x) = eb (f (φ x)))
+    (h : PEqualNP.Library.ComputableInPolyTime ea eb f) :
+    PEqualNP.Library.ComputableInPolyTime ea' eb' f' := by
+  obtain ⟨c⟩ := h
+  exact ⟨{ toTM2ComputableAux := c.toTM2ComputableAux, time := c.time,
+           outputsFun := fun x => by rw [hin, hout]; exact c.outputsFun (φ x) }⟩
+
+theorem comp {α β γ αΓ βΓ γΓ : Type} {ea : α → List αΓ} {eb : β → List βΓ} {ec : γ → List γΓ}
+    {f : α → β} {g : β → γ} (h1 : PEqualNP.Library.ComputableInPolyTime ea eb f)
+    (h2 : PEqualNP.Library.ComputableInPolyTime eb ec g) :
+    PEqualNP.Library.ComputableInPolyTime ea ec (fun a => g (f a)) := by
+  obtain ⟨c1⟩ := h1; obtain ⟨c2⟩ := h2
+  exact PEqualNP.Library.Machines.comp_polyTime _ _ _ _ _ c1 c2
+
+/-- the calculator's two- and one-number views -/
+abbrev E3 : ℕ × ℕ × List Bool → List Bool := fun p => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2
+abbrev E2 : ℕ × List Bool → List Bool := fun p => encodeNat p.1 ++ p.2
+
+/-- `push k` seen on the calculator: `(c, r) ↦ (k, c, r)`. -/
+theorem push2 (k : ℕ) : PEqualNP.Library.ComputableInPolyTime E2 E3 (fun p => (k, p.1, p.2)) :=
+  retype E2 E3 (fun p => (k, p.1, p.2)) (fun p => E2 p) (fun _ => rfl) (fun _ => by simp [E2, E3])
+    (TMC.Stack.pushR_polyTime k)
+
+/-- **Demo**: `(a, b, r) ↦ ((a + b) - 3, r)` as a chain add ∘ push 3 ∘ swap ∘ sub. -/
+theorem demo : PEqualNP.Library.ComputableInPolyTime E3 E2 (fun p => (p.1 + p.2.1 - 3, p.2.2)) :=
+  comp (comp (comp TMC.Calc.addR_polyTime (push2 3)) TMC.Stack.swapR_polyTime) TMC.Calc.subR_polyTime
+
+abbrev E4 : ℕ × ℕ × ℕ × List Bool → List Bool :=
+  fun q => encodeNat q.1 ++ encodeNat q.2.1 ++ encodeNat q.2.2.1 ++ q.2.2.2
+
+/-- `dup` on a calculator holding at least two numbers -/
+theorem dup3 : PEqualNP.Library.ComputableInPolyTime E3 E4 (fun p => (p.1, p.1, p.2.1, p.2.2)) :=
+  retype E3 E4 _ (fun p => (p.1, encodeNat p.2.1 ++ p.2.2)) (fun _ => by simp [E3])
+    (fun _ => by simp [E4]) TMC.Stack.dupR_polyTime
+
+/-- `mul` on a calculator holding at least three numbers -/
+theorem mul4 : PEqualNP.Library.ComputableInPolyTime E4 E3 (fun q => (q.1 * q.2.1, q.2.2.1, q.2.2.2)) :=
+  retype E4 E3 _ (fun q => (q.1, q.2.1, encodeNat q.2.2.1 ++ q.2.2.2)) (fun _ => by simp [E4])
+    (fun _ => by simp [E3]) TMC.Mul.mulR_polyTime
+
+/-- **Demo 2**: the polynomial `(a, b) ↦ a² + b`, compiled as `dup; mul; add`. -/
+theorem demo2 : PEqualNP.Library.ComputableInPolyTime E3 E2 (fun p => (p.1 * p.1 + p.2.1, p.2.2)) :=
+  comp (comp dup3 mul4) TMC.Calc.addR_polyTime
+
+end TMC.Pipeline
+
+#print axioms TMC.Pipeline.demo2
+
+#print axioms TMC.Pipeline.demo
+
