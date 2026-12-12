@@ -43,6 +43,9 @@ theorem demo2 : ComputableInPolyTime E3 E2 (fun p => (p.1 * p.1 + p.2.1, p.2.2))
   Example `TMC.Bridge.demoE`: `(n, j, t) ↦ n * t + j` is five lines.
 * `TMC.Bridge.pairIn_polyTime : ComputableInPolyTime encodePair id (fun p => pairs p.1 ++ false :: p.2)`:
   takes `encodePair` (Bool ⊕ Bool) inputs, such as those of `idx`/`chk`, into a self-delimiting Bool string for TMC machines.
+* `TMC.Pad.pad_polyTime : ComputableInPolyTime encodePair id (fun p => padTo p.2 p.1)`, where
+  `padTo I A = (A ++ falses).take I.length` (exact length `I.length`), with `nu_padTo_bits`:
+  the rows' little-endian `ν` of `padTo I (Nat.bits m)` is `m` when it fits. This is the output form `idx` needs.
 * Generic loop lemmas in `Conv.lean` (any number of stacks): raw bits ↔ pairs, in-place increment, unary counting.
 
 `tmc-bundle/genmove.py` generates program + proof for straight-line stack shuffles (how `rot`/`over` were made).
