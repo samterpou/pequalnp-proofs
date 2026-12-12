@@ -175,6 +175,10 @@ In the row's integer encoding `I`, for every `d ≥ 2`:
 * `FoldIn.foldIn_time`: fold whose initial state starts with a vector of `j` numbers read from the
   input head (then constants); `RowCheckIn.rowCheckIn_time`: the row check with `y` read from the input.
 
+* `StackOps.buryL j` (inverse of roll) and `DotK.rowCheckK_time k`: for every dimension `k`, one machine
+  reads `y ∈ ℕ^k` then rows `(a, d)` and decides `Σ a_i y_i ≤ d` for all rows (dot loop proved by
+  induction on the coordinate count, `dotL`/`dotF_eq`).
+
 ## Row 4c13797fdedc (succinct 3-SAT tableau, piece 2): PROVED
 
 `TMC.SuccMain.main` proves the row's exact statement (axioms: propext, Classical.choice, Quot.sound).

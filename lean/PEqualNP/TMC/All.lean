@@ -26,3 +26,4 @@ import PEqualNP.TMC.StackOps
 import PEqualNP.TMC.RowCheck
 import PEqualNP.TMC.FoldIn
 import PEqualNP.TMC.RowCheckIn
+import PEqualNP.TMC.DotK

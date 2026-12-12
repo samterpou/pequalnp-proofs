@@ -146,4 +146,68 @@ theorem rollL (j : ℕ) : LOp (rollI j) (rollF j) (fun ws => j < ws.length)
       rw [encs_len_take_drop ws j hj]; simp only [List.append_assoc]
     rw [hX, hY]; simp; omega
 
+/-- Put the top number below the next `j` numbers. -/
+def buryF (j : ℕ) : List ℕ → List ℕ
+  | x :: ws => ws.take j ++ x :: ws.drop j
+  | [] => []
+
+def buryI (j : ℕ) : BP 8 :=
+  .seq (moveNat (0 : Fin 8) 4 2) (.seq (moveN (0 : Fin 8) 3 2 j)
+    (.seq (moveNat (4 : Fin 8) 0 2) (moveN (3 : Fin 8) 0 2 j)))
+
+theorem buryL (j : ℕ) : LOp (buryI j) (buryF j) (fun ws => j < ws.length)
+    (fun N => 4 * N + 16 * j + 20) (fun N => 1 * N + 0) := by
+  refine ⟨fun ws R hj => ?_, fun ws R hj => ?_, fun x y h => by show 4 * x + 16 * j + 20 ≤ 4 * y + 16 * j + 20; omega,
+    TimedNum.monoLin 1 0⟩
+  · match ws, hj with
+    | x :: ws, hj =>
+    simp only [List.length_cons] at hj
+    set xs := ws.take j
+    set ys := ws.drop j
+    have hxs : xs.length = j := by simp [xs]; omega
+    have hW : encs ws = encs xs ++ encs ys := by
+      simp only [encs, xs, ys]; rw [← List.flatMap_append, List.take_append_drop]
+    have h1 := moveNat_run (0 : Fin 8) 4 2 (by decide) (by decide) (by decide) x (encs ws ++ R) none
+      (S0 (encs (x :: ws) ++ R)) (by simp [S0, TMC.Mul.mk8, encs])
+    set S1 := Function.update (Function.update (S0 (encs (x :: ws) ++ R)) 0 (encs ws ++ R)) 4
+      (encodeNat x ++ S0 (encs (x :: ws) ++ R) 4)
+    have h2 := moveN_run (0 : Fin 8) 3 2 (by decide) (by decide) (by decide) xs (encs ys ++ R) none S1
+      (by simp [S1, hW])
+    set S2 := Function.update (Function.update S1 0 (encs ys ++ R)) 3 (encs xs.reverse ++ S1 3)
+    have h3 := moveNat_run (4 : Fin 8) 0 2 (by decide) (by decide) (by decide) x [] none S2
+      (by simp [S2, S1, S0, TMC.Mul.mk8])
+    set S3 := Function.update (Function.update S2 4 []) 0 (encodeNat x ++ S2 0)
+    have h4 := moveN_run (3 : Fin 8) 0 2 (by decide) (by decide) (by decide) xs.reverse [] none S3
+      (by simp [S3, S2, S1, S0, TMC.Mul.mk8])
+    have hfin : Function.update (Function.update S3 3 []) 0 (encs xs.reverse.reverse ++ S3 0) =
+        S0 (encs (buryF j (x :: ws)) ++ R) := by
+      funext k; fin_cases k <;> simp [S3, S2, S1, S0, TMC.Mul.mk8, buryF, encs, xs, ys]
+    rw [hfin] at h4
+    rw [List.length_reverse, hxs] at h4
+    rw [hxs] at h2
+    refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 h4))⟩
+    have m1 := TMC.Fold.move_time xs
+    have m3 := TMC.Fold.move_time xs.reverse
+    rw [TMC.Fold.encs_reverse_len, List.length_reverse] at m3
+    have hx := TMC.Impl.len_enc x
+    have hN : (encs (x :: ws) ++ R).length = (encodeNat x).length + (encs xs).length + (encs ys).length + R.length := by
+      simp [encs_cons, hW]; omega
+    rw [hxs] at m1 m3
+    omega
+  · match ws, hj with
+    | x :: ws, hj =>
+    have : encs ws = encs (ws.take j) ++ encs (ws.drop j) := by
+      simp only [encs]; rw [← List.flatMap_append, List.take_append_drop]
+    have e : encs (buryF j (x :: ws)) ++ R = encs (ws.take j) ++ (encodeNat x ++ (encs (ws.drop j) ++ R)) := by
+      simp [buryF, encs]
+    have e2 : encs (x :: ws) ++ R = encodeNat x ++ (encs (ws.take j) ++ (encs (ws.drop j) ++ R)) := by
+      rw [encs_cons, this]; simp
+    rw [e, e2]; simp; omega
+
+theorem rollF_app (A B : List ℕ) (x : ℕ) : rollF A.length (A ++ x :: B) = x :: (A ++ B) := by
+  simp [rollF]
+
+theorem buryF_app (A B : List ℕ) (x : ℕ) : buryF A.length (x :: (A ++ B)) = A ++ x :: B := by
+  simp [buryF]
+
 end TMC.StackOps
