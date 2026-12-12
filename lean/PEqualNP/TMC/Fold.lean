@@ -59,10 +59,21 @@ theorem stt_succ (z₀ : List ℕ) (rs : List ρ) (i : ℕ) (hi : i < rs.length)
   rw [List.take_succ, List.getElem?_eq_getElem hi, List.foldl_append]
   rfl
 
-/-- **Fold loop.** -/
-theorem foldP_run {K : ℕ} {p : BP 8} {T L : ℕ → ℕ}
+/-- A fold step on `K`-number states: rewrites `encs zs.reverse ++ er r ++ R` to
+`encs (g zs r).reverse ++ R` whenever `zs` has length `K`. -/
+structure Step (K : ℕ) (p : BP 8) (T : ℕ → ℕ) : Prop where
+  go : ∀ zs r R, zs.length = K → ∃ t, t ≤ T (encs zs.reverse ++ er r ++ R).length ∧
+    Go p (encs zs.reverse ++ er r ++ R) (encs (g zs r).reverse ++ R) t
+  mT : Monotone T
+
+theorem Impl.toStep {K : ℕ} {p : BP 8} {T L : ℕ → ℕ}
     (hp : Impl p (fun q : List ℕ × ρ => encs q.1.reverse ++ er q.2) encs
-      (fun q => (g q.1 q.2).reverse) T L)
+      (fun q => (g q.1 q.2).reverse) T L) : Step er g K p T :=
+  ⟨fun zs r R _ => hp.go (zs, r) R, hp.mT⟩
+
+/-- **Fold loop.** -/
+theorem foldP_run {K : ℕ} {p : BP 8} {T : ℕ → ℕ}
+    (hp : Step er g K p T)
     (hK : ∀ zs r, zs.length = K → (g zs r).length = K)
     (hne : ∀ r, er r ≠ [])
     (z₀ : List ℕ) (hz₀ : z₀.length = K) (rs : List ρ) (B : ℕ)
@@ -92,7 +103,7 @@ theorem foldP_run {K : ℕ} {p : BP 8} {T L : ℕ → ℕ}
     rw [hdrop]
     have l1 := load_run zs (er r ++ X) none
     rw [hlen i] at l1
-    obtain ⟨t2, ht2, r2⟩ := hp.go (zs, r) X
+    obtain ⟨t2, ht2, r2⟩ := hp.go zs r X (hlen i)
     have u2 := up_go [] r2
     have l3 := store_run (g zs r).reverse X none
     rw [List.length_reverse, hK _ _ (hlen i), List.reverse_reverse] at l3
