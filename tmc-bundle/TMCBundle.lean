@@ -13641,4 +13641,269 @@ end TMC.FoldMain
 end
 
 
+-- ==== PEqualNP.TMC.StackOps
+section
+
+/-! # Stack scripts over lists of numbers
+
+`LOp p F P T L`: on any stack `encs ws ++ R` with `P ws`, program `p` leaves `encs (F ws) ++ R`
+within `T N` steps (`N` = total length), the new total length at most `L N`. Scripts compose with
+`LOp.seq`. Ops: binary arithmetic, `dup`, `swap`, `push k`, and `roll j` (bring the number below the
+top `j` to the top). -/
+
+namespace TMC.StackOps
+open TMC Prog TMC.Impl TMC.Side TMC.MoveNat PEqualNP.CircuitLowerBounds
+
+structure LOp (p : BP 8) (F : List ℕ → List ℕ) (P : List ℕ → Prop) (T L : ℕ → ℕ) : Prop where
+  go : ∀ ws R, P ws → ∃ t, t ≤ T (encs ws ++ R).length ∧ Go p (encs ws ++ R) (encs (F ws) ++ R) t
+  len : ∀ ws R, P ws → (encs (F ws) ++ R).length ≤ L (encs ws ++ R).length
+  mT : Monotone T
+  mL : Monotone L
+
+theorem LOp.seq {p q : BP 8} {F G : List ℕ → List ℕ} {P Q : List ℕ → Prop} {T₁ L₁ T₂ L₂ : ℕ → ℕ}
+    (h₁ : LOp p F P T₁ L₁) (h₂ : LOp q G Q T₂ L₂) (hPQ : ∀ ws, P ws → Q (F ws)) :
+    LOp (.seq p q) (fun ws => G (F ws)) P (fun N => T₁ N + T₂ (L₁ N)) (fun N => L₂ (L₁ N)) := by
+  refine ⟨fun ws R hP => ?_, fun ws R hP => ?_, fun x y h => Nat.add_le_add (h₁.mT h) (h₂.mT (h₁.mL h)),
+    fun x y h => h₂.mL (h₁.mL h)⟩
+  · obtain ⟨t₁, ht₁, r₁⟩ := h₁.go ws R hP
+    obtain ⟨t₂, ht₂, r₂⟩ := h₂.go (F ws) R (hPQ ws hP)
+    exact ⟨_, Nat.add_le_add ht₁ (ht₂.trans (h₂.mT (h₁.len ws R hP))), Run.seq r₁ r₂⟩
+  · exact (h₂.len _ R (hPQ ws hP)).trans (h₂.mL (h₁.len ws R hP))
+
+theorem LOp.weaken {p : BP 8} {F : List ℕ → List ℕ} {P P' : List ℕ → Prop} {T L : ℕ → ℕ}
+    (h : LOp p F P T L) (hP : ∀ ws, P' ws → P ws) : LOp p F P' T L :=
+  ⟨fun ws R h' => h.go ws R (hP ws h'), fun ws R h' => h.len ws R (hP ws h'), h.mT, h.mL⟩
+
+theorem encs_cons (x : ℕ) (ws : List ℕ) : encs (x :: ws) = encodeNat x ++ encs ws := by simp [encs]
+
+/-- A binary operation on the top two numbers. -/
+def bin (op : ℕ → ℕ → ℕ) : List ℕ → List ℕ
+  | x :: y :: r => op x y :: r
+  | ws => ws
+
+theorem LOp.ofBin {p : BP 8} {op : ℕ → ℕ → ℕ} {T L : ℕ → ℕ}
+    (h : Impl p E2N encodeNat (fun q : ℕ × ℕ => op q.1 q.2) T L) :
+    LOp p (bin op) (fun ws => 2 ≤ ws.length) T L := by
+  refine ⟨fun ws R hl => ?_, fun ws R hl => ?_, h.mT, h.mL⟩
+  all_goals
+    match ws, hl with
+    | x :: y :: r, _ =>
+      have e1 : encs (x :: y :: r) ++ R = E2N (x, y) ++ (encs r ++ R) := by simp [encs, E2N]
+      have e2 : encs (bin op (x :: y :: r)) ++ R = encodeNat (op x y) ++ (encs r ++ R) := by simp [encs, bin]
+      first
+        | (rw [e1, e2]; exact h.go (x, y) (encs r ++ R))
+        | (rw [e1, e2]; exact h.len (x, y) (encs r ++ R))
+
+def dupF : List ℕ → List ℕ
+  | x :: r => x :: x :: r
+  | ws => ws
+
+theorem dupL : LOp (lift6 TMC.Stack.dupP) dupF (fun ws => 1 ≤ ws.length)
+    (fun N => (4 * N + 16) + (4 * (2 * N + 0) + 4)) (fun N => 2 * N + 0) := by
+  refine ⟨fun ws R hl => ?_, fun ws R hl => ?_, dupImpl.mT, dupImpl.mL⟩
+  all_goals
+    match ws, hl with
+    | x :: r, _ =>
+      have e1 : encs (x :: r) ++ R = encodeNat x ++ (encs r ++ R) := by simp [encs]
+      have e2 : encs (dupF (x :: r)) ++ R = E2N (x, x) ++ (encs r ++ R) := by simp [encs, dupF, E2N]
+      first
+        | (rw [e1, e2]; exact dupImpl.go x (encs r ++ R))
+        | (rw [e1, e2]; exact dupImpl.len x (encs r ++ R))
+
+def swapF : List ℕ → List ℕ
+  | x :: y :: r => y :: x :: r
+  | ws => ws
+
+theorem swapL : LOp (lift6 TMC.Stack.swapP) swapF (fun ws => 2 ≤ ws.length)
+    (fun N => (4 * N + 20) + (4 * (1 * N + 0) + 4)) (fun N => 1 * N + 0) := by
+  refine ⟨fun ws R hl => ?_, fun ws R hl => ?_, swapImpl.mT, swapImpl.mL⟩
+  all_goals
+    match ws, hl with
+    | x :: y :: r, _ =>
+      have e1 : encs (x :: y :: r) ++ R = E2N (x, y) ++ (encs r ++ R) := by simp [encs, E2N]
+      have e2 : encs (swapF (x :: y :: r)) ++ R = E2N (y, x) ++ (encs r ++ R) := by simp [encs, swapF, E2N]
+      first
+        | (rw [e1, e2]; exact swapImpl.go (x, y) (encs r ++ R))
+        | (rw [e1, e2]; exact swapImpl.len (x, y) (encs r ++ R))
+
+theorem pushL (k : ℕ) : LOp (pushI k) (fun ws => k :: ws) (fun _ => True)
+    (fun _ => 1) (fun N => 1 * N + (encodeNat k).length) := by
+  refine ⟨fun ws R _ => ?_, fun ws R _ => ?_, (pushImpl k).mT, (pushImpl k).mL⟩
+  · have := (pushImpl k).go () (encs ws ++ R); simpa [encs] using this
+  · have := (pushImpl k).len () (encs ws ++ R); simpa [encs] using this
+
+/-- Bring the number below the top `j` numbers to the top. -/
+def rollF (j : ℕ) (ws : List ℕ) : List ℕ := ws.getD j 0 :: (ws.take j ++ ws.drop (j + 1))
+
+def rollI (j : ℕ) : BP 8 :=
+  .seq (moveN (0 : Fin 8) 3 2 j) (.seq (moveNat (0 : Fin 8) 4 2)
+    (.seq (moveN (3 : Fin 8) 0 2 j) (moveNat (4 : Fin 8) 0 2)))
+
+theorem encs_len_take_drop (ws : List ℕ) (j : ℕ) (hj : j < ws.length) :
+    encs ws = encs (ws.take j) ++ (encodeNat (ws.getD j 0) ++ encs (ws.drop (j + 1))) := by
+  have e : ws.drop j = ws[j] :: ws.drop (j + 1) := List.drop_eq_getElem_cons hj
+  have e2 : ws.getD j 0 = ws[j] := by simp [List.getD, hj]
+  rw [e2]
+  calc encs ws = encs (ws.take j ++ ws.drop j) := by rw [List.take_append_drop]
+    _ = _ := by rw [e]; simp only [encs, List.flatMap_append, List.flatMap_cons, List.append_assoc]
+
+theorem rollL (j : ℕ) : LOp (rollI j) (rollF j) (fun ws => j < ws.length)
+    (fun N => 4 * N + 16 * j + 20) (fun N => 1 * N + 0) := by
+  refine ⟨fun ws R hj => ?_, fun ws R hj => ?_, fun x y h => by show 4 * x + 16 * j + 20 ≤ 4 * y + 16 * j + 20; omega, TimedNum.monoLin 1 0⟩
+  · set xs := ws.take j
+    set x := ws.getD j 0
+    set ys := ws.drop (j + 1)
+    have hxs : xs.length = j := by simp [xs]; omega
+    have hX : encs ws ++ R = encs xs ++ (encodeNat x ++ (encs ys ++ R)) := by
+      rw [encs_len_take_drop ws j hj]; simp only [List.append_assoc]; rfl
+    have h1 := moveN_run (0 : Fin 8) 3 2 (by decide) (by decide) (by decide) xs
+      (encodeNat x ++ (encs ys ++ R)) none (S0 (encs ws ++ R)) (by rw [hX]; rfl)
+    set S1 := Function.update (Function.update (S0 (encs ws ++ R)) 0 (encodeNat x ++ (encs ys ++ R))) 3
+      (encs xs.reverse ++ S0 (encs ws ++ R) 3)
+    have h2 := moveNat_run (0 : Fin 8) 4 2 (by decide) (by decide) (by decide) x (encs ys ++ R) none S1
+      (by simp [S1])
+    set S2 := Function.update (Function.update S1 0 (encs ys ++ R)) 4 (encodeNat x ++ S1 4)
+    have h3 := moveN_run (3 : Fin 8) 0 2 (by decide) (by decide) (by decide) xs.reverse [] none S2
+      (by simp [S2, S1, S0, TMC.Mul.mk8])
+    set S3 := Function.update (Function.update S2 3 []) 0 (encs xs.reverse.reverse ++ S2 0)
+    have h4 := moveNat_run (4 : Fin 8) 0 2 (by decide) (by decide) (by decide) x [] none S3
+      (by simp [S3, S2, S1, S0, TMC.Mul.mk8])
+    have hfin : Function.update (Function.update S3 4 []) 0 (encodeNat x ++ S3 0) =
+        S0 (encs (rollF j ws) ++ R) := by
+      funext k; fin_cases k <;>
+        simp [S3, S2, S1, S0, TMC.Mul.mk8, rollF, Function.update_apply, encs, x, xs, ys]
+    rw [hfin] at h4
+    rw [List.length_reverse, hxs] at h3
+    rw [hxs] at h1
+    refine ⟨_, ?_, Run.seq h1 (Run.seq h2 (Run.seq h3 h4))⟩
+    have m1 := TMC.Fold.move_time xs
+    have m3 := TMC.Fold.move_time xs.reverse
+    rw [TMC.Fold.encs_reverse_len, List.length_reverse] at m3
+    have hx := TMC.Impl.len_enc x
+    have hN : (encs ws ++ R).length = (encs xs).length + (encodeNat x).length + (encs ys).length + R.length := by
+      rw [hX]; simp; omega
+    rw [hxs] at m1 m3
+    omega
+  · have hX : encs (rollF j ws) ++ R = encodeNat (ws.getD j 0) ++ (encs (ws.take j) ++ (encs (ws.drop (j+1)) ++ R)) := by
+      simp [rollF, encs]
+    have hY : encs ws ++ R = encs (ws.take j) ++ (encodeNat (ws.getD j 0) ++ (encs (ws.drop (j + 1)) ++ R)) := by
+      rw [encs_len_take_drop ws j hj]; simp only [List.append_assoc]
+    rw [hX, hY]; simp; omega
+
+end TMC.StackOps
+end
+
+
+-- ==== PEqualNP.TMC.RowCheck
+section
+
+/-! # Demo: checking `a * y ≤ d` on every row of an unbounded stream
+
+Records `(a, d)`; state `[y, acc]`; each pass sets `acc := acc * [a*y ≤ d]`, by a 17-op stack
+script (`roll`, `dup`, `swap`, `push`, `mul`, `sub`). -/
+
+namespace TMC.RowCheck
+open TMC Prog TMC.Impl TMC.Side TMC.StackOps TMC.Fold PEqualNP.CircuitLowerBounds
+
+theorem len_bin (op : ℕ → ℕ → ℕ) (ws : List ℕ) (h : 2 ≤ ws.length) : (bin op ws).length = ws.length - 1 := by
+  match ws, h with | x :: y :: r, _ => simp [bin]
+theorem len_dup (ws : List ℕ) (h : 1 ≤ ws.length) : (dupF ws).length = ws.length + 1 := by
+  match ws, h with | x :: r, _ => simp [dupF]
+theorem len_swap (ws : List ℕ) (h : 2 ≤ ws.length) : (swapF ws).length = ws.length := by
+  match ws, h with | x :: y :: r, _ => simp [swapF]
+theorem len_roll (j : ℕ) (ws : List ℕ) (h : j < ws.length) : (rollF j ws).length = ws.length := by
+  simp [rollF]; omega
+
+theorem four (ws : List ℕ) (h : ws.length = 4) : ∃ acc y a d, ws = [acc, y, a, d] := by
+  match ws, h with | [acc, y, a, d], _ => exact ⟨acc, y, a, d, rfl⟩
+
+/-- `acc * [a*y ≤ d]`, as the script computes it. -/
+def ok (y a d : ℕ) : ℕ := 1 - ((a * y - d) - (a * y - d - 1))
+
+macro "pq" : tactic => `(tactic| (intro ws h; obtain ⟨acc, y, a, d, hw⟩ := four ws h; subst hw; simp [rollF, dupF, swapF, bin]))
+
+/-- The row-check step: `[acc, y, a, d] ↦ [acc * ok, y]`. -/
+theorem step : ∃ (p : BP 8) (T : ℕ → ℕ), Monotone T ∧ ∀ acc y a d R, ∃ t,
+    t ≤ T (encs [acc, y, a, d] ++ R).length ∧
+    Go p (encs [acc, y, a, d] ++ R) (encs [acc * ok y a d, y] ++ R) t := by
+  have mulL := LOp.ofBin (op := fun x y => x * y) mulImpl
+  have subL := LOp.ofBin (op := fun x y => x - y) subImpl
+  have s1 := (rollL 1).weaken (P' := fun ws => ws.length = 4) (fun ws h => by omega)
+  have s2 := LOp.seq s1 dupL (by pq)
+  have s3 := LOp.seq s2 (rollL 3) (by pq)
+  have s4 := LOp.seq s3 mulL (by pq)
+  have s5 := LOp.seq s4 (rollL 3) (by pq)
+  have s6 := LOp.seq s5 swapL (by pq)
+  have s7 := LOp.seq s6 subL (by pq)
+  have s8 := LOp.seq s7 dupL (by pq)
+  have s9 := LOp.seq s8 (pushL 1) (by pq)
+  have s10 := LOp.seq s9 swapL (by pq)
+  have s11 := LOp.seq s10 subL (by pq)
+  have s12 := LOp.seq s11 swapL (by pq)
+  have s13 := LOp.seq s12 subL (by pq)
+  have s14 := LOp.seq s13 (pushL 1) (by pq)
+  have s15 := LOp.seq s14 subL (by pq)
+  have s16 := LOp.seq s15 (rollL 2) (by pq)
+  have s17 := LOp.seq s16 mulL (by pq)
+  have key : ∀ acc y a d, (fun ws => bin (fun x y => x * y) (rollF 2 (bin (fun x y => x - y)
+      (1 :: bin (fun x y => x - y) (swapF (bin (fun x y => x - y) (swapF (1 :: dupF (bin (fun x y => x - y)
+      (swapF (rollF 3 (bin (fun x y => x * y) (rollF 3 (dupF (rollF 1 ws)))))))))))))))
+      [acc, y, a, d] = [acc * ok y a d, y] := by
+    intro acc y a d; simp [rollF, dupF, swapF, bin, ok]
+  exact ⟨_, _, s17.mT, fun acc y a d R => by
+    obtain ⟨t, ht, hr⟩ := s17.go [acc, y, a, d] R rfl
+    exact ⟨t, ht, by rw [← key acc y a d]; exact hr⟩⟩
+
+theorem ok_eq (y a d : ℕ) : ok y a d = if a * y ≤ d then 1 else 0 := by
+  unfold ok; split_ifs with h <;> omega
+
+/-- Fold step on state `[y, acc]` and record `(a, d)`. -/
+def g (zs : List ℕ) (r : ℕ × ℕ) : List ℕ :=
+  match zs with
+  | [y, acc] => [y, acc * ok y r.1 r.2]
+  | _ => zs
+
+def er (r : ℕ × ℕ) : List Bool := encs [r.1, r.2]
+
+theorem fold_g (y : ℕ) : ∀ (rows : List (ℕ × ℕ)) (acc : ℕ),
+    rows.foldl g [y, acc] = [y, acc * if (∀ r ∈ rows, r.1 * y ≤ r.2) then 1 else 0]
+  | [], acc => by simp
+  | r :: rows, acc => by
+    rw [List.foldl_cons, show g [y, acc] r = [y, acc * ok y r.1 r.2] from rfl, fold_g y rows, ok_eq]
+    have hc : (∀ r' ∈ r :: rows, r'.1 * y ≤ r'.2) ↔ (r.1 * y ≤ r.2 ∧ ∀ r' ∈ rows, r'.1 * y ≤ r'.2) :=
+      List.forall_mem_cons
+    by_cases h1 : r.1 * y ≤ r.2 <;> by_cases h2 : ∀ r ∈ rows, r.1 * y ≤ r.2
+    · rw [if_pos h1, if_pos h2, if_pos (hc.2 ⟨h1, h2⟩)]; simp
+    · rw [if_pos h1, if_neg h2, if_neg (fun h => h2 (hc.1 h).2)]; simp
+    · rw [if_neg h1, if_pos h2, if_neg (fun h => h1 (hc.1 h).1)]; simp
+    · rw [if_neg h1, if_neg h2, if_neg (fun h => h1 (hc.1 h).1)]; simp
+
+/-- **Demo**: for a fixed `y`, decide `a * y ≤ d` for every row `(a, d)` of a stream of any length,
+as one timed machine (output `[y, 1]` if all rows pass, else `[y, 0]`). -/
+theorem rowCheck_time (y : ℕ) : ∃ T : ℕ → ℕ, PEqualNP.Library.ComputableInTime
+    (fun rows : List (ℕ × ℕ) => rows.flatMap er) encs
+    (fun rows => [y, if (∀ r ∈ rows, r.1 * y ≤ r.2) then 1 else 0]) T := by
+  obtain ⟨p, T, mT, hp⟩ := step
+  have hS : Step er g 2 p T := by
+    refine ⟨fun zs r R hz => ?_, mT⟩
+    match zs, hz with
+    | [y', acc], _ =>
+      have := hp acc y' r.1 r.2 R
+      simpa [encs, er, g, List.append_assoc] using this
+  have hB : ∀ (rows : List (ℕ × ℕ)) i, i ≤ rows.length →
+      (encs (stt g [y, 1] rows i)).length ≤ (fun _ => (encodeNat y).length + 3) (rows.flatMap er).length := by
+    intro rows i _
+    simp only [stt, fold_g]
+    split_ifs <;> simp [encs, encodeNat, Nat.bits]
+  have h := TMC.FoldMain.foldMain_time er g hS
+    (fun zs r hz => by match zs, hz with | [_, _], _ => rfl)
+    (fun r => by simp [er, encs, encodeNat])
+    [y, 1] rfl (fun _ => (encodeNat y).length + 3) (fun _ _ _ => le_rfl) hB
+  simp only [fold_g, one_mul] at h
+  exact ⟨_, h⟩
+
+end TMC.RowCheck
+end
+
+
 

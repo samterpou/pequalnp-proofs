@@ -164,6 +164,14 @@ In the row's integer encoding `I`, for every `d ≥ 2`:
   in `N·(T (B N+N) + 4 B N + 16K + 5) + 4 B N + 8` steps (`B` a monotone bound on the state size); steps are given
   as `Fold.Step` (only length-`K` states). Demo: `FoldMain.sum_time` sums a list of any length.
 
+## Stack scripts and a row-check demo (`StackOps`, `RowCheck`)
+
+* `StackOps.LOp p F P T L`: program `p` maps the number stack `ws` to `F ws` (rest untouched); `LOp.seq`
+  composes; ops `LOp.ofBin` (any in-place binary op), `dupL`, `swapL`, `pushL k`, and `rollL j` (bring
+  the number at depth `j` to the top: deep stack access).
+* `RowCheck.rowCheck_time y`: one machine reads a stream of rows `(a, d)` of any length and outputs
+  whether every row has `a * y ≤ d` (a 17-op script folded over the rows).
+
 ## Row 4c13797fdedc (succinct 3-SAT tableau, piece 2): PROVED
 
 `TMC.SuccMain.main` proves the row's exact statement (axioms: propext, Classical.choice, Quot.sound).

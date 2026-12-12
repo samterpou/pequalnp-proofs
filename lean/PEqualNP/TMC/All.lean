@@ -22,3 +22,5 @@ import PEqualNP.TMC.Loop
 import PEqualNP.TMC.Side
 import PEqualNP.TMC.Fold
 import PEqualNP.TMC.FoldMain
+import PEqualNP.TMC.StackOps
+import PEqualNP.TMC.RowCheck
