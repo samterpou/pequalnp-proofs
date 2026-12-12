@@ -21,3 +21,4 @@ import PEqualNP.TMC.MoveNat
 import PEqualNP.TMC.Loop
 import PEqualNP.TMC.Side
 import PEqualNP.TMC.Fold
+import PEqualNP.TMC.FoldMain

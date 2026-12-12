@@ -160,6 +160,8 @@ In the row's integer encoding `I`, for every `d ≥ 2`:
   `foldP` turns `rs.flatMap er` (on stack 0) with state `z₀` into state `rs.foldl g z₀`, in at most
   `|rs| · (T (B + N) + 4B + 16K + 5) + 2` steps (`B` bounds the encoded state, `N` the input).
   This handles inputs with an unbounded number of records, such as the `m` constraint rows of KANNAN-ILP.
+* `FoldMain.foldMain_time`: the same as a finished `ComputableInTime` machine, `rs.flatMap er ↦ encs (rs.foldl g z₀)`
+  in `N·(T (B+N) + 4B + 16K + 5) + 4B + 8` steps.
 
 ## Row 4c13797fdedc (succinct 3-SAT tableau, piece 2): PROVED
 
