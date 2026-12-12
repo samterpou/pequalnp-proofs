@@ -172,6 +172,9 @@ In the row's integer encoding `I`, for every `d ≥ 2`:
 * `RowCheck.rowCheck_time y`: one machine reads a stream of rows `(a, d)` of any length and outputs
   whether every row has `a * y ≤ d` (a 17-op script folded over the rows).
 
+* `FoldIn.foldIn_time`: fold whose initial state starts with a vector of `j` numbers read from the
+  input head (then constants); `RowCheckIn.rowCheckIn_time`: the row check with `y` read from the input.
+
 ## Row 4c13797fdedc (succinct 3-SAT tableau, piece 2): PROVED
 
 `TMC.SuccMain.main` proves the row's exact statement (axioms: propext, Classical.choice, Quot.sound).
