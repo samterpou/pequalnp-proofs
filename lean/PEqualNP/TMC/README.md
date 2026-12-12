@@ -50,6 +50,14 @@ theorem demo2 : ComputableInPolyTime E3 E2 (fun p => (p.1 * p.1 + p.2.1, p.2.2))
 
 `tmc-bundle/genmove.py` generates program + proof for straight-line stack shuffles (how `rot`/`over` were made).
 
+## Typed fan-out (`Fan.lean`)
+
+`TMC.Fan.fan : ComputableInPolyTime ea eb f → ComputableInPolyTime ea ec g →
+ComputableInPolyTime ea (fun q => encodePair (eb q.1, ec q.2)) (fun a => (f a, g a))`
+for any typed input encoding `ea` and Bool output encodings. **No totality needed**: black-box machines
+(such as hypotheses `P`, `Q` of a row) are only run on valid encodings. Also `firstT`, `dupT`, `swapT`,
+and `fan2` (fan-out then a two-argument machine). Built on the Library's typed `Gen.first_polyTime`.
+
 ## Generic transducer frameworks (prove a new operation in a few lines)
 
 * `TMC.ZipNat.zip_polyTime`: any lockstep two-number transducer with one state bit.
@@ -67,4 +75,4 @@ composable lemma style: hypotheses only on the stacks read, result as `Function.
 ## Standalone
 
 `tmc-bundle/TMCBundle.lean` is all of the above in one file importing only `Mathlib` and
-`PEqualNP.Defs.Base` (about 6600 lines including the Library pairing machines it uses, about 40 s to check). Copy what you need into a hand-in.
+`PEqualNP.Defs.Base` (about 7600 lines including the Library pairing machines it uses, about 40 s to check). Copy what you need into a hand-in.

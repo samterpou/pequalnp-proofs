@@ -6619,6 +6619,8 @@ end TMC.Bridge
 end
 
 
+-- ==== PEqualNP.TMC.Pad
+section
 
 /-! # Fixed-length output: `padTo I A = (A ++ falses).take I.length`
 
@@ -6802,4 +6804,778 @@ end TMC.Pad
 
 #print axioms TMC.Pad.pad_polyTime
 #print axioms TMC.Pad.nu_padTo_bits
+end
+
+
+-- ==== PEqualNP.Library.Machines.FirstG
+section
+
+/-!
+# Running a machine on the first component of a pair, any alphabets
+
+Helper module (proofs only, no statement may use it).
+
+A pair of a list over `A` and a list over `C` is written over `A ⊕ C`: the first list tagged
+`Sum.inl`, then the second tagged `Sum.inr`. For a machine `M` computing `f` from strings over
+`A` to strings over `B`, `firstM M e₀ e₁` computes `(a, w) ↦ (f a, w)`. It has the stacks of `M`
+and five more: the input `I`, a store `W` for the second component, temporary stacks `TA` and
+`TB`, and the output `O`.
+
+1. `l1`: empty `I`; first components go to `TA`, second components to `W` (both reversed).
+2. `l2`: move `TA` to the input stack of `M` (order restored).
+3. run `M`, whose statements never touch the five extra stacks.
+4. `l3`: move `W` to `O`, tagged as second components (order restored).
+5. `l4`: move the output of `M` to `TB`. `l5`: move `TB` to `O`, tagged as first components.
+
+A push needs a total function from the internal state to the symbol pushed, so the alphabets
+are asked to be inhabited; the default symbols are never written.
+-/
+
+namespace PEqualNP.Library.Machines.Gen
+
+open Turing PEqualNP.Library.Machines
+
+/-- The pair of two lists, over the sum alphabet. -/
+def gpair {A C : Type} (p : List A × List C) : List (A ⊕ C) :=
+  p.1.map Sum.inl ++ p.2.map Sum.inr
+
+/-- The five extra stacks. -/
+inductive FX
+  | I | W | TA | TB | O
+  deriving DecidableEq
+
+instance : Fintype FX :=
+  Fintype.ofList [FX.I, FX.W, FX.TA, FX.TB, FX.O] (fun x => by cases x <;> simp)
+
+/-- The five extra labels. -/
+inductive FL
+  | l1 | l2 | l3 | l4 | l5
+  deriving DecidableEq
+
+instance : Fintype FL :=
+  Fintype.ofList [FL.l1, FL.l2, FL.l3, FL.l4, FL.l5] (fun x => by cases x <;> simp)
+
+variable (M : FinTM2) (A B C : Type)
+
+/-- Stack alphabets of the composite. -/
+@[reducible] def FstΓ : M.K ⊕ FX → Type
+  | Sum.inl k => M.Γ k
+  | Sum.inr FX.I => A ⊕ C
+  | Sum.inr FX.W => C
+  | Sum.inr FX.TA => A
+  | Sum.inr FX.TB => B
+  | Sum.inr FX.O => B ⊕ C
+
+/-- Labels of the composite. -/
+abbrev FstΛ : Type := M.Λ ⊕ FL
+
+/-- Internal state of the composite: that of `M` and one symbol in transit. -/
+abbrev Fstσ : Type := M.σ × Option (A ⊕ B ⊕ C)
+
+variable {A B C}
+
+/-- The symbol in transit, read as a symbol of `A`. -/
+def getA [Inhabited A] : Option (A ⊕ B ⊕ C) → A
+  | some (Sum.inl a) => a
+  | _ => default
+
+/-- The symbol in transit, read as a symbol of `B`. -/
+def getB [Inhabited B] : Option (A ⊕ B ⊕ C) → B
+  | some (Sum.inr (Sum.inl b)) => b
+  | _ => default
+
+/-- The symbol in transit, read as a symbol of `C`. -/
+def getC [Inhabited C] : Option (A ⊕ B ⊕ C) → C
+  | some (Sum.inr (Sum.inr c)) => c
+  | _ => default
+
+/-- Whether the symbol in transit is a symbol of `A`. -/
+def isA : Option (A ⊕ B ⊕ C) → Bool
+  | some (Sum.inl _) => true
+  | _ => false
+
+/-- An input symbol as a symbol in transit. -/
+def ofI : A ⊕ C → A ⊕ B ⊕ C
+  | Sum.inl a => Sum.inl a
+  | Sum.inr c => Sum.inr (Sum.inr c)
+
+variable {M}
+variable (A B C)
+
+/-- A statement of `M` inside the composite. Halting becomes a jump to `l3`. -/
+def trF : TM2.Stmt M.Γ M.Λ M.σ → TM2.Stmt (FstΓ M A B C) (FstΛ M) (Fstσ M A B C)
+  | .push k f q => .push (Sum.inl k) (fun s => f s.1) (trF q)
+  | .peek k f q => .peek (Sum.inl k) (fun s o => (f s.1 o, s.2)) (trF q)
+  | .pop k f q => .pop (Sum.inl k) (fun s o => (f s.1 o, s.2)) (trF q)
+  | .load a q => .load (fun s => (a s.1, s.2)) (trF q)
+  | .branch f q₁ q₂ => .branch (fun s => f s.1) (trF q₁) (trF q₂)
+  | .goto f => .goto (fun s => Sum.inl (f s.1))
+  | .halt => .goto (fun _ => Sum.inr FL.l3)
+
+variable (M) {A B}
+variable [Inhabited A] [Inhabited B] [Inhabited C]
+
+/-- The program of the composite. -/
+def firstProg (e₀ : A → M.Γ M.k₀) (e₁ : M.Γ M.k₁ → B) :
+    FstΛ M → TM2.Stmt (FstΓ M A B C) (FstΛ M) (Fstσ M A B C)
+  | Sum.inl l => trF A B C (M.m l)
+  | Sum.inr FL.l1 =>
+    .pop (Sum.inr FX.I) (fun s o => (s.1, o.map ofI))
+      (.branch (fun s => s.2.isSome)
+        (.branch (fun s => isA s.2)
+          (.push (Sum.inr FX.TA) (fun s => getA s.2) (.goto fun _ => Sum.inr FL.l1))
+          (.push (Sum.inr FX.W) (fun s => getC s.2) (.goto fun _ => Sum.inr FL.l1)))
+        (.goto fun _ => Sum.inr FL.l2))
+  | Sum.inr FL.l2 =>
+    .pop (Sum.inr FX.TA) (fun s o => (s.1, o.map Sum.inl))
+      (.branch (fun s => s.2.isSome)
+        (.push (Sum.inl M.k₀) (fun s => e₀ (getA s.2)) (.goto fun _ => Sum.inr FL.l2))
+        (.goto fun _ => Sum.inl M.main))
+  | Sum.inr FL.l3 =>
+    .pop (Sum.inr FX.W) (fun s o => (s.1, o.map fun c => Sum.inr (Sum.inr c)))
+      (.branch (fun s => s.2.isSome)
+        (.push (Sum.inr FX.O) (fun s => Sum.inr (getC s.2)) (.goto fun _ => Sum.inr FL.l3))
+        (.goto fun _ => Sum.inr FL.l4))
+  | Sum.inr FL.l4 =>
+    .pop (Sum.inl M.k₁) (fun s o => (s.1, o.map fun y => Sum.inr (Sum.inl (e₁ y))))
+      (.branch (fun s => s.2.isSome)
+        (.push (Sum.inr FX.TB) (fun s => getB s.2) (.goto fun _ => Sum.inr FL.l4))
+        (.goto fun _ => Sum.inr FL.l5))
+  | Sum.inr FL.l5 =>
+    .pop (Sum.inr FX.TB) (fun s o => (s.1, o.map fun b => Sum.inr (Sum.inl b)))
+      (.branch (fun s => s.2.isSome)
+        (.push (Sum.inr FX.O) (fun s => Sum.inl (getB s.2)) (.goto fun _ => Sum.inr FL.l5))
+        .halt)
+
+/-- The composite machine. -/
+def firstM [Fintype A] [Fintype B] [Fintype C] (e₀ : A → M.Γ M.k₀) (e₁ : M.Γ M.k₁ → B) :
+    FinTM2 :=
+  haveI := M.kFin
+  haveI := M.ΛFin
+  haveI := M.σFin
+  { K := M.K ⊕ FX
+    k₀ := Sum.inr FX.I
+    k₁ := Sum.inr FX.O
+    Γ := FstΓ M A B C
+    Λ := FstΛ M
+    main := Sum.inr FL.l1
+    σ := Fstσ M A B C
+    initialState := (M.initialState, none)
+    Γk₀Fin := inferInstanceAs (Fintype (A ⊕ C))
+    m := firstProg M C e₀ e₁ }
+
+omit [Inhabited A] [Inhabited B] [Inhabited C]
+variable {M} {C}
+
+/-- All stacks of the composite: those of `M`, then `I`, `W`, `TA`, `TB`, `O`. -/
+def fstk (S : ∀ k, List (M.Γ k)) (i : List (A ⊕ C)) (w : List C) (ta : List A) (tb : List B)
+    (o : List (B ⊕ C)) : ∀ k, List (FstΓ M A B C k)
+  | Sum.inl k => S k
+  | Sum.inr FX.I => i
+  | Sum.inr FX.W => w
+  | Sum.inr FX.TA => ta
+  | Sum.inr FX.TB => tb
+  | Sum.inr FX.O => o
+
+section fstk
+
+variable (S : ∀ k, List (M.Γ k)) (i : List (A ⊕ C)) (w : List C) (ta : List A) (tb : List B)
+  (o : List (B ⊕ C))
+
+@[simp] theorem fstk_M (k : M.K) : fstk S i w ta tb o (Sum.inl k) = S k := rfl
+@[simp] theorem fstk_I : fstk S i w ta tb o (Sum.inr FX.I) = i := rfl
+@[simp] theorem fstk_W : fstk S i w ta tb o (Sum.inr FX.W) = w := rfl
+@[simp] theorem fstk_TA : fstk S i w ta tb o (Sum.inr FX.TA) = ta := rfl
+@[simp] theorem fstk_TB : fstk S i w ta tb o (Sum.inr FX.TB) = tb := rfl
+@[simp] theorem fstk_O : fstk S i w ta tb o (Sum.inr FX.O) = o := rfl
+
+theorem fstk_set_M (k : M.K) (x : List (M.Γ k)) :
+    Function.update (fstk S i w ta tb o) (Sum.inl k) x =
+      fstk (Function.update S k x) i w ta tb o := by
+  funext j
+  rcases j with j | j
+  · by_cases h : j = k
+    · subst h
+      rw [Function.update_self]
+      show x = Function.update S j x j
+      rw [Function.update_self]
+    · rw [Function.update_of_ne (by simpa using h)]
+      show S j = Function.update S k x j
+      rw [Function.update_of_ne h]
+  · rw [Function.update_of_ne (by simp)]; cases j <;> rfl
+
+theorem fstk_set_I (i' : List (A ⊕ C)) :
+    Function.update (fstk S i w ta tb o) (Sum.inr FX.I) i' = fstk S i' w ta tb o := by
+  funext j
+  rcases j with j | (_ | _ | _ | _ | _)
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_self]; rfl
+  all_goals rw [Function.update_of_ne (by simp)]; rfl
+
+theorem fstk_set_W (w' : List C) :
+    Function.update (fstk S i w ta tb o) (Sum.inr FX.W) w' = fstk S i w' ta tb o := by
+  funext j
+  rcases j with j | (_ | _ | _ | _ | _)
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_self]; rfl
+  all_goals rw [Function.update_of_ne (by simp)]; rfl
+
+theorem fstk_set_TA (ta' : List A) :
+    Function.update (fstk S i w ta tb o) (Sum.inr FX.TA) ta' = fstk S i w ta' tb o := by
+  funext j
+  rcases j with j | (_ | _ | _ | _ | _)
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_self]; rfl
+  all_goals rw [Function.update_of_ne (by simp)]; rfl
+
+theorem fstk_set_TB (tb' : List B) :
+    Function.update (fstk S i w ta tb o) (Sum.inr FX.TB) tb' = fstk S i w ta tb' o := by
+  funext j
+  rcases j with j | (_ | _ | _ | _ | _)
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_self]; rfl
+  · rw [Function.update_of_ne (by simp)]; rfl
+
+theorem fstk_set_O (o' : List (B ⊕ C)) :
+    Function.update (fstk S i w ta tb o) (Sum.inr FX.O) o' = fstk S i w ta tb o' := by
+  funext j
+  rcases j with j | (_ | _ | _ | _ | _)
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_of_ne (by simp)]; rfl
+  · rw [Function.update_self]; rfl
+
+end fstk
+
+variable (M A B C) in
+/-- Configurations of the composite. -/
+abbrev FCfg : Type := TM2.Cfg (FstΓ M A B C) (FstΛ M) (Fstσ M A B C)
+
+/-- A configuration of `M` inside the composite; a halted `M` stands at `l3`. -/
+def embF (b : Option (A ⊕ B ⊕ C)) (i : List (A ⊕ C)) (w : List C) (ta : List A) (tb : List B)
+    (o : List (B ⊕ C)) (c : TM2.Cfg M.Γ M.Λ M.σ) : FCfg M A B C :=
+  ⟨some (c.l.elim (Sum.inr FL.l3) Sum.inl), (c.var, b), fstk c.stk i w ta tb o⟩
+
+theorem simF (b : Option (A ⊕ B ⊕ C)) (i : List (A ⊕ C)) (w : List C) (ta : List A)
+    (tb : List B) (o : List (B ⊕ C)) (q : TM2.Stmt M.Γ M.Λ M.σ) (v : M.σ)
+    (S : ∀ k, List (M.Γ k)) :
+    TM2.stepAux (trF A B C q) ((v, b) : Fstσ M A B C) (fstk S i w ta tb o) =
+      embF b i w ta tb o (TM2.stepAux q v S) := by
+  induction q generalizing v S with
+  | push k f q ih =>
+    have := ih v (Function.update S k (f v :: S k))
+    rw [← fstk_set_M] at this
+    exact this
+  | peek k f q ih => exact ih _ _
+  | pop k f q ih =>
+    have := ih (f v (S k).head?) (Function.update S k (S k).tail)
+    rw [← fstk_set_M] at this
+    exact this
+  | load a q ih => exact ih _ _
+  | branch f q₁ q₂ ih₁ ih₂ =>
+    simp only [trF, TM2.stepAux]
+    cases f v
+    · exact ih₂ v S
+    · exact ih₁ v S
+  | goto f => rfl
+  | halt => rfl
+
+theorem stepF [Inhabited A] [Inhabited B] [Inhabited C] (e₀ : A → M.Γ M.k₀)
+    (e₁ : M.Γ M.k₁ → B) (b : Option (A ⊕ B ⊕ C)) (i : List (A ⊕ C)) (w : List C)
+    (ta : List A) (tb : List B) (o : List (B ⊕ C))
+    (c c' : TM2.Cfg M.Γ M.Λ M.σ) (h : TM2.step M.m c = some c') :
+    TM2.step (firstProg M C e₀ e₁) (embF b i w ta tb o c) = some (embF b i w ta tb o c') := by
+  obtain ⟨l, v, S⟩ := c
+  cases l with
+  | none => simp [TM2.step] at h
+  | some l =>
+    simp only [TM2.step, Option.some.injEq] at h
+    subst h
+    exact congrArg some (simF b i w ta tb o (M.m l) v S)
+
+end PEqualNP.Library.Machines.Gen
+end
+
+
+-- ==== PEqualNP.Library.Machines.FirstGRun
+section
+
+/-!
+# The run of the first-component machine over any alphabets
+
+Helper module (proofs only, no statement may use it). Five loops and the run of `M` in between,
+then the time bound: the output of `M` is at most the input plus `maxPush M` per step. The
+result is that running a polynomial-time function on the first component of a pair is
+polynomial time, for any encodings of the first component.
+-/
+
+namespace PEqualNP.Library.Machines.Gen
+
+open Turing PEqualNP.Library.Machines
+
+theorem iter_trans {σ : Type} (f : σ → Option σ) {a b : ℕ} {x y z : σ}
+    (h₁ : (flip bind f)^[a] (some x) = some y) (h₂ : (flip bind f)^[b] (some y) = some z) :
+    (flip bind f)^[b + a] (some x) = some z := by
+  rw [Function.iterate_add_apply, h₁, h₂]
+
+variable {M : FinTM2} {A B C : Type} [Inhabited A] [Inhabited B] [Inhabited C]
+  (e₀ : A → M.Γ M.k₀) (e₁ : M.Γ M.k₁ → B)
+
+variable (v : M.σ) (S : ∀ k, List (M.Γ k)) (w : List C) (o : List (B ⊕ C))
+
+/-! ### `l1`: split the input -/
+
+theorem f1_inl (b : Option (A ⊕ B ⊕ C)) (a : A) (i : List (A ⊕ C)) (t : List A)
+    (tb : List B) :
+    TM2.step (firstProg M C e₀ e₁)
+        (⟨some (Sum.inr FL.l1), (v, b), fstk S (Sum.inl a :: i) w t tb o⟩ : FCfg M A B C) =
+      some ⟨some (Sum.inr FL.l1), (v, some (Sum.inl a)), fstk S i w (a :: t) tb o⟩ := by
+  simp [TM2.step, firstProg, TM2.stepAux, fstk_set_I, fstk_set_TA, isA, getA, ofI]
+
+theorem f1_inr (b : Option (A ⊕ B ⊕ C)) (a : C) (i : List (A ⊕ C)) (t : List A)
+    (tb : List B) :
+    TM2.step (firstProg M C e₀ e₁)
+        (⟨some (Sum.inr FL.l1), (v, b), fstk S (Sum.inr a :: i) w t tb o⟩ : FCfg M A B C) =
+      some ⟨some (Sum.inr FL.l1), (v, some (Sum.inr (Sum.inr a))),
+        fstk S i (a :: w) t tb o⟩ := by
+  simp [TM2.step, firstProg, TM2.stepAux, fstk_set_I, fstk_set_W, isA, getC, ofI]
+
+theorem f1_nil (b : Option (A ⊕ B ⊕ C)) (t : List A) (tb : List B) :
+    TM2.step (firstProg M C e₀ e₁)
+        (⟨some (Sum.inr FL.l1), (v, b), fstk S [] w t tb o⟩ : FCfg M A B C) =
+      some ⟨some (Sum.inr FL.l2), (v, none), fstk S [] w t tb o⟩ := by
+  simp [TM2.step, firstProg, TM2.stepAux, fstk_set_I]
+
+theorem loop1 (tb : List B) : ∀ (i : List (A ⊕ C)) (w : List C) (t : List A)
+    (b : Option (A ⊕ B ⊕ C)),
+    (flip bind (TM2.step (firstProg M C e₀ e₁)))^[i.length + 1]
+        (some (⟨some (Sum.inr FL.l1), (v, b), fstk S i w t tb o⟩ : FCfg M A B C)) =
+      some ⟨some (Sum.inr FL.l2), (v, none),
+        fstk S [] ((i.filterMap Sum.getRight?).reverse ++ w)
+          ((i.filterMap Sum.getLeft?).reverse ++ t) tb o⟩ := by
+  intro i
+  induction i with
+  | nil => intro w t b; exact f1_nil e₀ e₁ v S w o b t tb
+  | cons x i ih =>
+    intro w t b
+    rw [List.length_cons, Function.iterate_succ_apply]
+    cases x with
+    | inl a =>
+      have e : flip bind (TM2.step (firstProg M C e₀ e₁))
+          (some (⟨some (Sum.inr FL.l1), (v, b), fstk S (Sum.inl a :: i) w t tb o⟩ :
+            FCfg M A B C)) =
+          some ⟨some (Sum.inr FL.l1), (v, some (Sum.inl a)), fstk S i w (a :: t) tb o⟩ :=
+        f1_inl e₀ e₁ v S w o b a i t tb
+      rw [e, ih]; simp [List.filterMap_cons]
+    | inr a =>
+      have e : flip bind (TM2.step (firstProg M C e₀ e₁))
+          (some (⟨some (Sum.inr FL.l1), (v, b), fstk S (Sum.inr a :: i) w t tb o⟩ :
+            FCfg M A B C)) =
+          some ⟨some (Sum.inr FL.l1), (v, some (Sum.inr (Sum.inr a))),
+            fstk S i (a :: w) t tb o⟩ :=
+        f1_inr e₀ e₁ v S w o b a i t tb
+      rw [e, ih]; simp [List.filterMap_cons]
+
+/-! ### `l2`: load the input stack of `M` -/
+
+theorem f2_cons (b : Option (A ⊕ B ⊕ C)) (a : A) (t : List A) (tb : List B) :
+    TM2.step (firstProg M C e₀ e₁)
+        (⟨some (Sum.inr FL.l2), (v, b), fstk S [] w (a :: t) tb o⟩ : FCfg M A B C) =
+      some ⟨some (Sum.inr FL.l2), (v, some (Sum.inl a)),
+        fstk (Function.update S M.k₀ (e₀ a :: S M.k₀)) [] w t tb o⟩ := by
+  simp [TM2.step, firstProg, TM2.stepAux, fstk_set_TA, fstk_set_M, getA]
+
+theorem f2_nil (b : Option (A ⊕ B ⊕ C)) (tb : List B) :
+    TM2.step (firstProg M C e₀ e₁)
+        (⟨some (Sum.inr FL.l2), (v, b), fstk S [] w [] tb o⟩ : FCfg M A B C) =
+      some ⟨some (Sum.inl M.main), (v, none), fstk S [] w [] tb o⟩ := by
+  simp [TM2.step, firstProg, TM2.stepAux, fstk_set_TA]
+
+theorem loop2 (tb : List B) : ∀ (t : List A) (S : ∀ k, List (M.Γ k))
+    (b : Option (A ⊕ B ⊕ C)),
+    (flip bind (TM2.step (firstProg M C e₀ e₁)))^[t.length + 1]
+        (some (⟨some (Sum.inr FL.l2), (v, b), fstk S [] w t tb o⟩ : FCfg M A B C)) =
+      some ⟨some (Sum.inl M.main), (v, none),
+        fstk (Function.update S M.k₀ (t.reverse.map e₀ ++ S M.k₀)) [] w [] tb o⟩ := by
+  intro t
+  induction t with
+  | nil =>
+    intro S b
+    have : Function.update S M.k₀ (([] : List A).reverse.map e₀ ++ S M.k₀) = S := by simp
+    rw [this]
+    exact f2_nil e₀ e₁ v S w o b tb
+  | cons a t ih =>
+    intro S b
+    rw [List.length_cons, Function.iterate_succ_apply]
+    have e : flip bind (TM2.step (firstProg M C e₀ e₁))
+        (some (⟨some (Sum.inr FL.l2), (v, b), fstk S [] w (a :: t) tb o⟩ : FCfg M A B C)) =
+        some ⟨some (Sum.inr FL.l2), (v, some (Sum.inl a)),
+          fstk (Function.update S M.k₀ (e₀ a :: S M.k₀)) [] w t tb o⟩ :=
+      f2_cons e₀ e₁ v S w o b a t tb
+    rw [e, ih]; simp
+
+/-! ### `l3`: the second component goes to the output -/
+
+theorem f3_cons (b : Option (A ⊕ B ⊕ C)) (a : C) (w : List C) (ta : List A) (tb : List B) :
+    TM2.step (firstProg M C e₀ e₁)
+        (⟨some (Sum.inr FL.l3), (v, b), fstk S [] (a :: w) ta tb o⟩ : FCfg M A B C) =
+      some ⟨some (Sum.inr FL.l3), (v, some (Sum.inr (Sum.inr a))),
+        fstk S [] w ta tb (Sum.inr a :: o)⟩ := by
+  simp [TM2.step, firstProg, TM2.stepAux, fstk_set_W, fstk_set_O, getC]
+
+theorem f3_nil (b : Option (A ⊕ B ⊕ C)) (ta : List A) (tb : List B) :
+    TM2.step (firstProg M C e₀ e₁)
+        (⟨some (Sum.inr FL.l3), (v, b), fstk S [] [] ta tb o⟩ : FCfg M A B C) =
+      some ⟨some (Sum.inr FL.l4), (v, none), fstk S [] [] ta tb o⟩ := by
+  simp [TM2.step, firstProg, TM2.stepAux, fstk_set_W]
+
+theorem loop3 (ta : List A) (tb : List B) : ∀ (w : List C) (o : List (B ⊕ C))
+    (b : Option (A ⊕ B ⊕ C)),
+    (flip bind (TM2.step (firstProg M C e₀ e₁)))^[w.length + 1]
+        (some (⟨some (Sum.inr FL.l3), (v, b), fstk S [] w ta tb o⟩ : FCfg M A B C)) =
+      some ⟨some (Sum.inr FL.l4), (v, none),
+        fstk S [] [] ta tb (w.reverse.map Sum.inr ++ o)⟩ := by
+  intro w
+  induction w with
+  | nil => intro o b; exact f3_nil e₀ e₁ v S o b ta tb
+  | cons a w ih =>
+    intro o b
+    rw [List.length_cons, Function.iterate_succ_apply]
+    have e : flip bind (TM2.step (firstProg M C e₀ e₁))
+        (some (⟨some (Sum.inr FL.l3), (v, b), fstk S [] (a :: w) ta tb o⟩ : FCfg M A B C)) =
+        some ⟨some (Sum.inr FL.l3), (v, some (Sum.inr (Sum.inr a))),
+          fstk S [] w ta tb (Sum.inr a :: o)⟩ :=
+      f3_cons e₀ e₁ v S o b a w ta tb
+    rw [e, ih]; simp
+
+/-! ### `l4`: the output of `M` goes to the temporary stack -/
+
+theorem f4_cons (b : Option (A ⊕ B ⊕ C)) (y : M.Γ M.k₁) (m : List (M.Γ M.k₁)) (ta : List A)
+    (t : List B) :
+    TM2.step (firstProg M C e₀ e₁)
+        (⟨some (Sum.inr FL.l4), (v, b), fstk (Function.update S M.k₁ (y :: m)) [] [] ta t o⟩ :
+          FCfg M A B C) =
+      some ⟨some (Sum.inr FL.l4), (v, some (Sum.inr (Sum.inl (e₁ y)))),
+        fstk (Function.update S M.k₁ m) [] [] ta (e₁ y :: t) o⟩ := by
+  simp [TM2.step, firstProg, TM2.stepAux, fstk_set_TB, fstk_set_M, getB]
+
+theorem f4_nil (b : Option (A ⊕ B ⊕ C)) (ta : List A) (t : List B) :
+    TM2.step (firstProg M C e₀ e₁)
+        (⟨some (Sum.inr FL.l4), (v, b), fstk (Function.update S M.k₁ []) [] [] ta t o⟩ :
+          FCfg M A B C) =
+      some ⟨some (Sum.inr FL.l5), (v, none),
+        fstk (Function.update S M.k₁ []) [] [] ta t o⟩ := by
+  simp [TM2.step, firstProg, TM2.stepAux, fstk_set_M]
+
+theorem loop4 (ta : List A) : ∀ (m : List (M.Γ M.k₁)) (t : List B) (b : Option (A ⊕ B ⊕ C)),
+    (flip bind (TM2.step (firstProg M C e₀ e₁)))^[m.length + 1]
+        (some (⟨some (Sum.inr FL.l4), (v, b), fstk (Function.update S M.k₁ m) [] [] ta t o⟩ :
+          FCfg M A B C)) =
+      some ⟨some (Sum.inr FL.l5), (v, none),
+        fstk (Function.update S M.k₁ []) [] [] ta (m.reverse.map e₁ ++ t) o⟩ := by
+  intro m
+  induction m with
+  | nil => intro t b; exact f4_nil e₀ e₁ v S o b ta t
+  | cons y m ih =>
+    intro t b
+    rw [List.length_cons, Function.iterate_succ_apply]
+    have e : flip bind (TM2.step (firstProg M C e₀ e₁))
+        (some (⟨some (Sum.inr FL.l4), (v, b),
+          fstk (Function.update S M.k₁ (y :: m)) [] [] ta t o⟩ : FCfg M A B C)) =
+        some ⟨some (Sum.inr FL.l4), (v, some (Sum.inr (Sum.inl (e₁ y)))),
+          fstk (Function.update S M.k₁ m) [] [] ta (e₁ y :: t) o⟩ :=
+      f4_cons e₀ e₁ v S o b y m ta t
+    rw [e, ih]; simp
+
+/-! ### `l5`: the first component goes to the output -/
+
+theorem f5_cons (b : Option (A ⊕ B ⊕ C)) (a : B) (ta : List A) (t : List B) :
+    TM2.step (firstProg M C e₀ e₁)
+        (⟨some (Sum.inr FL.l5), (v, b), fstk S [] [] ta (a :: t) o⟩ : FCfg M A B C) =
+      some ⟨some (Sum.inr FL.l5), (v, some (Sum.inr (Sum.inl a))),
+        fstk S [] [] ta t (Sum.inl a :: o)⟩ := by
+  simp [TM2.step, firstProg, TM2.stepAux, fstk_set_TB, fstk_set_O, getB]
+
+theorem f5_nil (b : Option (A ⊕ B ⊕ C)) (ta : List A) :
+    TM2.step (firstProg M C e₀ e₁)
+        (⟨some (Sum.inr FL.l5), (v, b), fstk S [] [] ta [] o⟩ : FCfg M A B C) =
+      some ⟨none, (v, none), fstk S [] [] ta [] o⟩ := by
+  simp [TM2.step, firstProg, TM2.stepAux, fstk_set_TB]
+
+theorem loop5 (ta : List A) : ∀ (t : List B) (o : List (B ⊕ C)) (b : Option (A ⊕ B ⊕ C)),
+    (flip bind (TM2.step (firstProg M C e₀ e₁)))^[t.length + 1]
+        (some (⟨some (Sum.inr FL.l5), (v, b), fstk S [] [] ta t o⟩ : FCfg M A B C)) =
+      some ⟨none, (v, none), fstk S [] [] ta [] (t.reverse.map Sum.inl ++ o)⟩ := by
+  intro t
+  induction t with
+  | nil => intro o b; exact f5_nil e₀ e₁ v S o b ta
+  | cons a t ih =>
+    intro o b
+    rw [List.length_cons, Function.iterate_succ_apply]
+    have e : flip bind (TM2.step (firstProg M C e₀ e₁))
+        (some (⟨some (Sum.inr FL.l5), (v, b), fstk S [] [] ta (a :: t) o⟩ : FCfg M A B C)) =
+        some ⟨some (Sum.inr FL.l5), (v, some (Sum.inr (Sum.inl a))),
+          fstk S [] [] ta t (Sum.inl a :: o)⟩ :=
+      f5_cons e₀ e₁ v S o b a ta t
+    rw [e, ih]; simp
+
+/-! ### The whole run -/
+
+omit [Inhabited A] [Inhabited B] [Inhabited C] in
+theorem fstk_nil :
+    (fstk (fun _ => []) [] [] [] [] [] : ∀ k, List (FstΓ M A B C k)) = fun _ => [] := by
+  funext j; rcases j with j | (_ | _ | _ | _ | _) <;> rfl
+
+omit [Inhabited A] [Inhabited B] [Inhabited C] in
+theorem fstk_nil_I (i : List (A ⊕ C)) :
+    (fstk (fun _ => []) i [] [] [] [] : ∀ k, List (FstΓ M A B C k)) =
+      Function.update (fun _ => [] : ∀ k, List (FstΓ M A B C k)) (Sum.inr FX.I) i :=
+  (fstk_set_I (fun _ => []) [] [] [] [] [] i).symm.trans (by rw [fstk_nil])
+
+omit [Inhabited A] [Inhabited B] [Inhabited C] in
+theorem fstk_nil_O (o : List (B ⊕ C)) :
+    (fstk (fun _ => []) [] [] [] [] o : ∀ k, List (FstΓ M A B C k)) =
+      Function.update (fun _ => [] : ∀ k, List (FstΓ M A B C k)) (Sum.inr FX.O) o :=
+  (fstk_set_O (fun _ => []) [] [] [] [] [] o).symm.trans (by rw [fstk_nil])
+
+omit [Inhabited A] [Inhabited B] [Inhabited C] in
+theorem embF_init (b : Option (A ⊕ B ⊕ C)) (i : List (A ⊕ C)) (w : List C) (ta : List A)
+    (tb : List B) (o : List (B ⊕ C)) (l : List (M.Γ M.k₀)) :
+    embF b i w ta tb o (initList M l) =
+      (⟨some (Sum.inl M.main), (M.initialState, b),
+        fstk (Function.update (fun _ => []) M.k₀ l) i w ta tb o⟩ : FCfg M A B C) := by
+  rw [initList_eq]; rfl
+
+omit [Inhabited A] [Inhabited B] [Inhabited C] in
+theorem embF_halt (b : Option (A ⊕ B ⊕ C)) (i : List (A ⊕ C)) (w : List C) (ta : List A)
+    (tb : List B) (o : List (B ⊕ C)) (m : List (M.Γ M.k₁)) :
+    embF b i w ta tb o (haltList M m) =
+      (⟨some (Sum.inr FL.l3), (M.initialState, b),
+        fstk (Function.update (fun _ => []) M.k₁ m) i w ta tb o⟩ : FCfg M A B C) := by
+  rw [haltList_eq]; rfl
+
+theorem filterMap_const_none {γ δ : Type} (l : List γ) :
+    l.filterMap (fun _ => (none : Option δ)) = [] := by
+  induction l with
+  | nil => rfl
+  | cons a l ih => simp
+
+theorem gpair_left {A C : Type} (x : List A) (w : List C) :
+    (gpair (x, w)).filterMap Sum.getLeft? = x := by
+  have h1 : (Sum.getLeft? ∘ (Sum.inl : A → A ⊕ C) : A → Option A) = some := rfl
+  have h2 : (Sum.getLeft? ∘ (Sum.inr : C → A ⊕ C) : C → Option A) = fun _ => none := rfl
+  simp only [gpair, List.filterMap_append, List.filterMap_map, h1, h2,
+    List.filterMap_some, filterMap_const_none, List.append_nil]
+
+theorem gpair_right {A C : Type} (x : List A) (w : List C) :
+    (gpair (x, w)).filterMap Sum.getRight? = w := by
+  have h1 : (Sum.getRight? ∘ (Sum.inl : A → A ⊕ C) : A → Option C) = fun _ => none := rfl
+  have h2 : (Sum.getRight? ∘ (Sum.inr : C → A ⊕ C) : C → Option C) = some := rfl
+  simp only [gpair, List.filterMap_append, List.filterMap_map, h1, h2,
+    List.filterMap_some, filterMap_const_none, List.nil_append]
+
+theorem gpair_length {A C : Type} (x : List A) (w : List C) :
+    (gpair (x, w)).length = x.length + w.length := by
+  simp [gpair]
+
+/-- The run of the composite on a pair. -/
+theorem first_run [Fintype A] [Fintype B] [Fintype C] (x : List A) (w0 : List C)
+    (m : List (M.Γ M.k₁)) (s : ℕ)
+    (h : (flip bind (TM2.step M.m))^[s] (some (initList M (x.map e₀))) = some (haltList M m)) :
+    ∃ n, n ≤ s + 2 * x.length + 2 * w0.length + 2 * m.length + 5 ∧
+      (flip bind (TM2.step (firstProg M C e₀ e₁)))^[n]
+          (some (initList (firstM M C e₀ e₁) (gpair (x, w0)))) =
+        some (haltList (firstM M C e₀ e₁) (gpair (m.map e₁, w0))) := by
+  have q1 : (flip bind (TM2.step (firstProg M C e₀ e₁)))^[(gpair (x, w0)).length + 1]
+      (some (initList (firstM M C e₀ e₁) (gpair (x, w0)))) =
+      some (⟨some (Sum.inr FL.l2), (M.initialState, none),
+        fstk (fun _ => []) [] w0.reverse x.reverse [] []⟩ : FCfg M A B C) := by
+    have := loop1 e₀ e₁ M.initialState (fun _ => []) [] [] (gpair (x, w0)) [] [] none
+    rw [gpair_left, gpair_right, List.append_nil, List.append_nil, fstk_nil_I] at this
+    exact (congrArg (fun c => (flip bind (TM2.step (firstProg M C e₀ e₁)))^[
+      (gpair (x, w0)).length + 1] (some c))
+      (initList_eq (firstM M C e₀ e₁) (gpair (x, w0)))).trans this
+  have q2 : (flip bind (TM2.step (firstProg M C e₀ e₁)))^[x.reverse.length + 1]
+      (some (⟨some (Sum.inr FL.l2), (M.initialState, none),
+        fstk (fun _ => []) [] w0.reverse x.reverse [] []⟩ : FCfg M A B C)) =
+      some (embF none [] w0.reverse [] [] [] (initList M (x.map e₀))) := by
+    have := loop2 e₀ e₁ M.initialState w0.reverse ([] : List (B ⊕ C)) [] x.reverse
+      (fun _ => []) none
+    rw [embF_init]
+    simpa using this
+  have q3 := simulate (TM2.step M.m) (TM2.step (firstProg M C e₀ e₁))
+    (embF none [] w0.reverse [] [] []) (stepF e₀ e₁ none [] w0.reverse [] [] []) s _ _ h
+  rw [embF_halt] at q3
+  have q4 : (flip bind (TM2.step (firstProg M C e₀ e₁)))^[w0.reverse.length + 1]
+      (some (⟨some (Sum.inr FL.l3), (M.initialState, none),
+        fstk (Function.update (fun _ => []) M.k₁ m) [] w0.reverse [] [] []⟩ : FCfg M A B C)) =
+      some (⟨some (Sum.inr FL.l4), (M.initialState, none),
+        fstk (Function.update (fun _ => []) M.k₁ m) [] [] [] [] (w0.map Sum.inr)⟩ :
+          FCfg M A B C) := by
+    have := loop3 e₀ e₁ M.initialState (Function.update (fun _ => []) M.k₁ m) ([] : List A)
+      ([] : List B) w0.reverse [] none
+    simpa using this
+  have q5 : (flip bind (TM2.step (firstProg M C e₀ e₁)))^[m.length + 1]
+      (some (⟨some (Sum.inr FL.l4), (M.initialState, none),
+        fstk (Function.update (fun _ => []) M.k₁ m) [] [] [] [] (w0.map Sum.inr)⟩ :
+          FCfg M A B C)) =
+      some (⟨some (Sum.inr FL.l5), (M.initialState, none),
+        fstk (fun _ => []) [] [] [] (m.reverse.map e₁) (w0.map Sum.inr)⟩ : FCfg M A B C) := by
+    have := loop4 e₀ e₁ M.initialState (fun _ => []) (w0.map Sum.inr) ([] : List A) m [] none
+    simpa using this
+  have q6 : (flip bind (TM2.step (firstProg M C e₀ e₁)))^[(m.reverse.map e₁).length + 1]
+      (some (⟨some (Sum.inr FL.l5), (M.initialState, none),
+        fstk (fun _ => []) [] [] [] (m.reverse.map e₁) (w0.map Sum.inr)⟩ : FCfg M A B C)) =
+      some (haltList (firstM M C e₀ e₁) (gpair (m.map e₁, w0))) := by
+    have := loop5 e₀ e₁ M.initialState (fun _ => []) ([] : List A) (m.reverse.map e₁)
+      (w0.map Sum.inr) none
+    rw [fstk_nil_O] at this
+    refine this.trans (Eq.trans ?_
+      (congrArg some (haltList_eq (firstM M C e₀ e₁) (gpair (m.map e₁, w0)))).symm)
+    simp [gpair]
+    rfl
+  refine ⟨_, ?_, iter_trans _ (iter_trans _ (iter_trans _ (iter_trans _ (iter_trans _ q1 q2) q3)
+    q4) q5) q6⟩
+  simp only [gpair_length, List.length_reverse, List.length_map]
+  omega
+
+/-- If `f` is polynomial-time computable for the encodings `ea`, `eb` then so is
+`(a, w) ↦ (f a, w)` for the pair encodings. -/
+theorem first_polyTime {α β A B C : Type} [Fintype A] [Fintype B] [Fintype C]
+    [Inhabited A] [Inhabited B] [Inhabited C]
+    (ea : α → List A) (eb : β → List B) (f : α → β)
+    (c : Turing.TM2ComputableInPolyTime ea eb f) :
+    Nonempty (Turing.TM2ComputableInPolyTime
+      (fun p : α × List C => gpair (ea p.1, p.2))
+      (fun p : β × List C => gpair (eb p.1, p.2))
+      (fun p : α × List C => (f p.1, p.2))) := by
+  let e₀ : A → c.tm.Γ c.tm.k₀ := fun a => c.inputAlphabet.invFun a
+  let e₁ : c.tm.Γ c.tm.k₁ → B := fun y => c.outputAlphabet y
+  let T : Polynomial ℕ :=
+    c.time + Polynomial.C 2 * (Polynomial.X + Polynomial.C (maxPush c.tm) * c.time) +
+      Polynomial.C 2 * Polynomial.X + Polynomial.C 5
+  have key : ∀ p : α × List C, ∃ n, n ≤ T.eval (gpair (ea p.1, p.2)).length ∧
+      (flip bind (TM2.step (firstProg c.tm C e₀ e₁)))^[n]
+          (some (initList (firstM c.tm C e₀ e₁) (gpair (ea p.1, p.2)))) =
+        some (haltList (firstM c.tm C e₀ e₁) (gpair (eb (f p.1), p.2))) := by
+    rintro ⟨a, w⟩
+    have hs : ∃ s, s ≤ Polynomial.eval (ea a).length c.time ∧
+        (flip bind (TM2.step c.tm.m))^[s] (some (initList c.tm ((ea a).map e₀))) =
+          some (haltList c.tm (List.map c.outputAlphabet.invFun (eb (f a)))) :=
+      ⟨(c.outputsFun a).steps, (c.outputsFun a).steps_le_m, (c.outputsFun a).evals_in_steps⟩
+    obtain ⟨s, b1, h⟩ := hs
+    obtain ⟨n, hn, hrun⟩ := first_run (C := C) e₀ e₁ (ea a) w _ s h
+    have hm : (List.map c.outputAlphabet.invFun (eb (f a))).map e₁ = eb (f a) := by
+      rw [List.map_map]
+      conv_rhs => rw [← List.map_id (eb (f a))]
+      exact List.map_congr_left fun y _ => c.outputAlphabet.right_inv y
+    rw [hm] at hrun
+    refine ⟨n, hn.trans ?_, hrun⟩
+    have h' := h
+    rw [haltList_eq, initList_eq] at h'
+    have hlen := run_length c.tm c.tm.k₁ s _ _ h'
+    simp only [Function.update_self, List.length_map] at hlen
+    have hin : ((Function.update (fun _ => [] : ∀ k, List (c.tm.Γ k)) c.tm.k₀ ((ea a).map e₀))
+        c.tm.k₁).length ≤ (ea a).length := by
+      by_cases hk : c.tm.k₁ = c.tm.k₀
+      · rw [hk, Function.update_self, List.length_map]
+      · rw [Function.update_of_ne hk]; simp
+    have b2 : Polynomial.eval (ea a).length c.time ≤
+        Polynomial.eval ((ea a).length + w.length) c.time :=
+      eval_mono _ (by omega)
+    have hmul : maxPush c.tm * s ≤
+        maxPush c.tm * Polynomial.eval ((ea a).length + w.length) c.time :=
+      Nat.mul_le_mul_left _ (b1.trans b2)
+    simp only [T, Polynomial.eval_add, Polynomial.eval_mul, Polynomial.eval_C,
+      Polynomial.eval_X, gpair_length, List.length_map]
+    omega
+  exact ⟨{
+    tm := firstM c.tm C e₀ e₁
+    inputAlphabet := Equiv.refl _
+    outputAlphabet := Equiv.refl _
+    time := T
+    outputsFun := fun p =>
+      { steps := Classical.choose (key p)
+        evals_in_steps := by
+          have hm : ∀ (γ : Type) (l : List γ), List.map (Equiv.refl γ).invFun l = l :=
+            fun γ l => by simp
+          exact (congrArg (fun l => (flip bind (TM2.step (firstProg c.tm C e₀ e₁)))^[
+            Classical.choose (key p)] (some (initList (firstM c.tm C e₀ e₁) l)))
+            (hm _ (gpair (ea p.1, p.2)))).trans ((Classical.choose_spec (key p)).2.trans
+            (congrArg (fun l => some (haltList (firstM c.tm C e₀ e₁) l))
+              (hm _ (gpair (eb (f p.1), p.2))).symm))
+        steps_le_m := (Classical.choose_spec (key p)).1 } }⟩
+
+end PEqualNP.Library.Machines.Gen
+end
+
+
+-- ==== PEqualNP.TMC.Fan
+section
+
+/-! # Typed fan-out: run two machines on the same typed input
+
+For any typed input encoding `ea : α → List Bool` and machines for `f : α → β`, `g : α → γ`
+(outputs over `Bool`), `fan` gives a machine for `a ↦ (f a, g a)` written with `encodePair`.
+No totality is needed: the machines are only ever run on encodings `ea a`.
+Built from the Library's `cpt_dup`, `cpt_swap` and the typed `Gen.first_polyTime`.
+-/
+
+namespace TMC.Fan
+open PEqualNP.Library PEqualNP.Library.Machines
+
+theorem gpair_eq (p : List Bool × List Bool) : Gen.gpair p = encodePair p := rfl
+
+/-- Act on the first component, typed: `(a, d) ↦ (f a, d)`. -/
+theorem firstT {α β δ : Type} {ea : α → List Bool} {eb : β → List Bool} {f : α → β}
+    (h : ComputableInPolyTime ea eb f) (ed : δ → List Bool) :
+    ComputableInPolyTime (fun p : α × δ => encodePair (ea p.1, ed p.2))
+      (fun p : β × δ => encodePair (eb p.1, ed p.2)) (fun p => (f p.1, p.2)) := by
+  obtain ⟨c⟩ := h
+  have h1 : ComputableInPolyTime (fun p : α × List Bool => encodePair (ea p.1, p.2))
+      (fun p : β × List Bool => encodePair (eb p.1, p.2)) (fun p => (f p.1, p.2)) :=
+    Gen.first_polyTime (C := Bool) ea eb f c
+  exact TMC.Pipeline.retype _ _ _ (fun p => (p.1, ed p.2)) (fun _ => rfl) (fun _ => rfl) h1
+
+/-- Typed duplication: `a ↦ (a, a)`. -/
+theorem dupT {α : Type} (ea : α → List Bool) :
+    ComputableInPolyTime ea (fun p : α × α => encodePair (ea p.1, ea p.2)) (fun a => (a, a)) :=
+  TMC.Pipeline.retype ea _ _ ea (fun _ => rfl) (fun _ => rfl) cpt_dup
+
+/-- Typed swap: `(b, d) ↦ (d, b)`. -/
+theorem swapT {β δ : Type} (eb : β → List Bool) (ed : δ → List Bool) :
+    ComputableInPolyTime (fun p : β × δ => encodePair (eb p.1, ed p.2))
+      (fun p : δ × β => encodePair (ed p.1, eb p.2)) (fun p => (p.2, p.1)) :=
+  TMC.Pipeline.retype _ _ _ (fun p => (eb p.1, ed p.2)) (fun _ => rfl) (fun _ => rfl) cpt_swap
+
+/-- **Fan-out**: `a ↦ (f a, g a)`. -/
+theorem fan {α β γ : Type} {ea : α → List Bool} {eb : β → List Bool} {ec : γ → List Bool}
+    {f : α → β} {g : α → γ} (hf : ComputableInPolyTime ea eb f) (hg : ComputableInPolyTime ea ec g) :
+    ComputableInPolyTime ea (fun q : β × γ => encodePair (eb q.1, ec q.2)) (fun a => (f a, g a)) :=
+  -- a ↦ (a, a) ↦ (f a, a) ↦ (a, f a) ↦ (g a, f a) ↦ (f a, g a)
+  TMC.Pipeline.comp (TMC.Pipeline.comp (TMC.Pipeline.comp (TMC.Pipeline.comp (dupT ea) (firstT hf ea))
+    (swapT eb ea)) (firstT hg eb)) (swapT ec eb)
+
+/-- Apply a two-argument machine after a fan-out: `a ↦ h (f a, g a)`. -/
+theorem fan2 {α β γ ε : Type} {ea : α → List Bool} {eb : β → List Bool} {ec : γ → List Bool}
+    {ee : ε → List Bool} {f : α → β} {g : α → γ} {k : β × γ → ε}
+    (hf : ComputableInPolyTime ea eb f) (hg : ComputableInPolyTime ea ec g)
+    (hk : ComputableInPolyTime (fun q : β × γ => encodePair (eb q.1, ec q.2)) ee k) :
+    ComputableInPolyTime ea ee (fun a => k (f a, g a)) :=
+  TMC.Pipeline.comp (fan hf hg) hk
+
+end TMC.Fan
+
+#print axioms TMC.Fan.fan
+end
+
+
 
