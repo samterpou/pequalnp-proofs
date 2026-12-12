@@ -74,6 +74,7 @@ output. Covers finite transition tables, fixed-width decoding, and Boolean logic
 * `TMC.Split.dropB a`, `takeB a`: split `(x, reads ++ i)` into the reads and `(x, i)` (input of `chk`).
 * `TMC.Lookup.lookup_polyTime`: `(x, m) ↦ x.getD m false` (binary down-counter; polynomial even for huge `m`).
 * `TMC.Poly.powR c` (`a ↦ a ^ c`), `lenB` (`|x|`), `nuB` (`ν i`), `stepsB c` (`2 ^ |x| * (|x|+1) ^ c + c`, the tableau step count).
+* `TMC.BoolKit.boolOf`: any Boolean function of finitely many polytime bits; `andB`, `orB`, `notB`, `iteB`, `allB`.
 * `TMC.Atoms.idxDemo`: `(x, i) ↦ padTo i (Nat.bits (2 ^ |x| + P (0, |x|, ν i)))` end to end.
 
 A worked plan for the succinct-tableau row built on this toolkit: `tmc-bundle/PLAN_succinct_tableau.md`.
