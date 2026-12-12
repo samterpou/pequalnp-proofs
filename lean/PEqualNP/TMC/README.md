@@ -58,6 +58,14 @@ for any typed input encoding `ea` and Bool output encodings. **No totality neede
 (such as hypotheses `P`, `Q` of a row) are only run on valid encodings. Also `firstT`, `dupT`, `swapT`,
 and `fan2` (fan-out then a two-argument machine). Built on the Library's typed `Gen.first_polyTime`.
 
+## Finite tables (`Table.lean`)
+
+`TMC.Table.table_polyTime K f`: for any `f : List Bool → List Bool`, `x ↦ f (first K bits of x, padded
+with false)` is polynomial-time (a depth-`K` decision-tree block); `tableB_polyTime` with `encodeBool`
+output. Covers finite transition tables, fixed-width decoding, and Boolean logic on fixed-width inputs.
+
+A worked plan for the succinct-tableau row built on this toolkit: `tmc-bundle/PLAN_succinct_tableau.md`.
+
 ## Generic transducer frameworks (prove a new operation in a few lines)
 
 * `TMC.ZipNat.zip_polyTime`: any lockstep two-number transducer with one state bit.
