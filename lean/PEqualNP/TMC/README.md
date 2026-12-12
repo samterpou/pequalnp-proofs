@@ -41,6 +41,8 @@ theorem demo2 : ComputableInPolyTime E3 E2 (fun p => (p.1 * p.1 + p.2.1, p.2.2))
   `ComputableInPolyTime (fun p => List.replicate p.1 true ++ false :: List.replicate p.2.1 true ++ false :: Nat.bits p.2.2) Nat.bits f`,
   the exact input/output format of the head-position functions `P`, `Q` in the succinct-tableau rows.
   Example `TMC.Bridge.demoE`: `(n, j, t) ↦ n * t + j` is five lines.
+* `TMC.Bridge.pairIn_polyTime : ComputableInPolyTime encodePair id (fun p => pairs p.1 ++ false :: p.2)`:
+  takes `encodePair` (Bool ⊕ Bool) inputs, such as those of `idx`/`chk`, into a self-delimiting Bool string for TMC machines.
 * Generic loop lemmas in `Conv.lean` (any number of stacks): raw bits ↔ pairs, in-place increment, unary counting.
 
 `tmc-bundle/genmove.py` generates program + proof for straight-line stack shuffles (how `rot`/`over` were made).
@@ -62,4 +64,4 @@ composable lemma style: hypotheses only on the stacks read, result as `Function.
 ## Standalone
 
 `tmc-bundle/TMCBundle.lean` is all of the above in one file importing only `Mathlib` and
-`PEqualNP.Defs.Base` (about 5200 lines, about 40 s to check). Copy what you need into a hand-in.
+`PEqualNP.Defs.Base` (about 6600 lines including the Library pairing machines it uses, about 40 s to check). Copy what you need into a hand-in.

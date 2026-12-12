@@ -1,6 +1,7 @@
 import PEqualNP.TMC.Conv
 import PEqualNP.TMC.Pipeline
 import PEqualNP.TMC.Mul
+import PEqualNP.Library.Machines.Pairing
 
 /-! # Bridges between the hub's encodings and the calculator
 
@@ -250,6 +251,25 @@ theorem demoE : PEqualNP.Library.ComputableInPolyTime EU Nat.bits (fun p => p.1 
   refine TMC.Pipeline.retype _ _ _ id (fun _ => rfl) (fun p => ?_) h
   simp [Nat.mul_comm]
 
+/-! ### `encodePair` inputs -/
+
+/-- Any bit list `x ↦ pairs x ++ [false]` (self-delimiting form). -/
+theorem rawIn_polyTime : PEqualNP.Library.ComputableInPolyTime (fun x : List Bool => x) (fun x : List Bool => x)
+    (fun x => pairs x ++ [false]) := by
+  refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ inP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (Polynomial.C 6 * Polynomial.X + Polynomial.C 5) (fun x => ?_)
+  obtain ⟨t, ht, hr⟩ := inP_run x
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+  exact ⟨t, by simp; omega, hr⟩
+
+/-- **encodePair to Bool**: `(x, y) ↦ pairs x ++ false :: y`, after which every TMC machine applies. -/
+theorem pairIn_polyTime : PEqualNP.Library.ComputableInPolyTime PEqualNP.Library.encodePair
+    (fun x : List Bool => x) (fun p : List Bool × List Bool => pairs p.1 ++ false :: p.2) := by
+  have h := PEqualNP.Library.Machines.cpt_comp (PEqualNP.Library.Machines.cpt_first rawIn_polyTime)
+    PEqualNP.Library.Machines.cpt_append
+  refine TMC.Pipeline.retype _ _ _ id (fun _ => rfl) (fun p => ?_) h
+  simp
+
 end TMC.Bridge
 
 #print axioms TMC.Bridge.bitsOut_polyTime
@@ -257,3 +277,4 @@ end TMC.Bridge
 #print axioms TMC.Bridge.eIn_polyTime
 #print axioms TMC.Bridge.ofCalc
 #print axioms TMC.Bridge.demoE
+#print axioms TMC.Bridge.pairIn_polyTime
