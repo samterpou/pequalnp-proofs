@@ -135,6 +135,12 @@ In the row's integer encoding `I`, for every `d ≥ 2`:
 * `leIPB`: `I z₁ ++ I z₂ ↦ encodeBool (z₁ ≤ z₂)`
 * `diffPB`: any `P − N` from two natural-number machines goes into `I`
 
+## Integer vectors (`VecI.lean`)
+
+`encV v = (List.ofFn v).flatMap I` (the row's vector encoding). For every `d ≥ 2` and dimension `k`:
+`projPB` (coordinate `j`), `dropVPB`, `constIPB`, `sumPB` (sum of `k` machines), `binI`, and
+`dotPB k : encV u ++ encV y ↦ I (∑ j, u j * y j)`, all at the same degree `d`.
+
 ## Row 4c13797fdedc (succinct 3-SAT tableau, piece 2): PROVED
 
 `TMC.SuccMain.main` proves the row's exact statement (axioms: propext, Classical.choice, Quot.sound).
