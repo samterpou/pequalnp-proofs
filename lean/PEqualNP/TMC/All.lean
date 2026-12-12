@@ -11,3 +11,4 @@ import PEqualNP.TMC.Fst
 import PEqualNP.TMC.SuccMain
 import PEqualNP.TMC.Timed
 import PEqualNP.TMC.TimedNum
+import PEqualNP.TMC.IntKit

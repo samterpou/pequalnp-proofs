@@ -115,6 +115,14 @@ e.g. KANNAN-ILP 2b49f8e69cde, where the degree must not grow with the dimension)
   Encoding note for KANNAN: the row's `G r` is literally `encodeNat r`, and `I z` is
   `decide (0 ≤ z) :: encodeNat |z| ++ [false]`.
 
+## Signed integers in the KANNAN encoding (`IntKit.lean`)
+
+`IntKit.I z = [decide (0 ≤ z)] ++ (z.natAbs.bits.flatMap fun d => [true, d]) ++ [false, false]` (the row's `I`).
+* `sgnSplit_time`: `I z ++ rest ↦ encodeNat (bN s) ++ encodeNat |z| ++ rest` in `4n+14` steps (`bN s` = 1 if `0 ≤ z`).
+* `sgnJoin_time`: `encodeNat (bN s) ++ encodeNat m ++ rest ↦ I (sgn s m) ++ rest` in `4n+14` steps
+  (`sgn s m = ±m`; a negative zero is written with the nonnegative sign, as `I` requires).
+So signed arithmetic is calculator arithmetic on (sign, magnitude) between a split and a join.
+
 ## Row 4c13797fdedc (succinct 3-SAT tableau, piece 2): PROVED
 
 `TMC.SuccMain.main` proves the row's exact statement (axioms: propext, Classical.choice, Quot.sound).
