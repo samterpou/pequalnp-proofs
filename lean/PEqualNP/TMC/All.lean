@@ -12,3 +12,5 @@ import PEqualNP.TMC.SuccMain
 import PEqualNP.TMC.Timed
 import PEqualNP.TMC.TimedNum
 import PEqualNP.TMC.IntKit
+import PEqualNP.TMC.PolyB
+import PEqualNP.TMC.Signed

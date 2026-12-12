@@ -123,6 +123,18 @@ e.g. KANNAN-ILP 2b49f8e69cde, where the degree must not grow with the dimension)
   (`sgn s m = ±m`; a negative zero is written with the nonnegative sign, as `I` requires).
 So signed arithmetic is calculator arithmetic on (sign, magnitude) between a split and a join.
 
+## Degree-tracked machines (`PolyB.lean`) and signed arithmetic (`Signed.lean`)
+
+`PB ea eb f d` := some machine computes `f` within `c·(n+1)^d` steps with output length `≤ c·(n+1)`.
+`PB.comp`, `PB.fanC`, `PB.bin` keep the degree `d` (for `d ≥ 1`); only `c` grows. So a straight-line
+program of any fixed length over `+, −, ×, ≤` stays degree 2. That is the uniformity a
+row like KANNAN-ILP (2b49f8e69cde) needs, where the program length depends on the dimension.
+
+In the row's integer encoding `I`, for every `d ≥ 2`:
+* `addIPB`, `subIPB`, `mulIPB`: `I z₁ ++ I z₂ ↦ I (z₁ ∘ z₂)`
+* `leIPB`: `I z₁ ++ I z₂ ↦ encodeBool (z₁ ≤ z₂)`
+* `diffPB`: any `P − N` from two natural-number machines goes into `I`
+
 ## Row 4c13797fdedc (succinct 3-SAT tableau, piece 2): PROVED
 
 `TMC.SuccMain.main` proves the row's exact statement (axioms: propext, Classical.choice, Quot.sound).
