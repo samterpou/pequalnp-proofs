@@ -141,6 +141,15 @@ In the row's integer encoding `I`, for every `d ≥ 2`:
 `projPB` (coordinate `j`), `dropVPB`, `constIPB`, `sumPB` (sum of `k` machines), `binI`, and
 `dotPB k : encV u ++ encV y ↦ I (∑ j, u j * y j)`, all at the same degree `d`.
 
+## In-place program calculus for loop bodies (`Widen.lean`, `Impl.lean`)
+
+* `Widen.widP_run`: an `n`-stack program runs unchanged on `m ≥ n` stacks (extra stacks untouched, same steps).
+* `Impl p ea eb f T L`: program `p` (8 stacks) rewrites stack 0 from `ea a ++ R` to `eb (f a) ++ R` for
+  every rest `R`, in `≤ T N` steps (`N` = total length). `Impl.seq` is plain `Prog.seq`; `Impl.frame`,
+  `Impl.retype`, `Impl.mono`. Because it is a `Prog`, loops are `Prog.whil` + `Run.whil_iter`.
+* Ops in place: `addImpl`, `subImpl`, `mulImpl`, `pushImpl k` (1 step), `dropImpl`, `dupImpl`,
+  `swapImpl`, `overImpl`, `rotImpl`; `impl6` / `impl8` package any stack-0 → stack-1 run lemma.
+
 ## Row 4c13797fdedc (succinct 3-SAT tableau, piece 2): PROVED
 
 `TMC.SuccMain.main` proves the row's exact statement (axioms: propext, Classical.choice, Quot.sound).
