@@ -18,3 +18,6 @@ import PEqualNP.TMC.VecI
 import PEqualNP.TMC.Widen
 import PEqualNP.TMC.Impl
 import PEqualNP.TMC.MoveNat
+import PEqualNP.TMC.Loop
+import PEqualNP.TMC.Side
+import PEqualNP.TMC.Fold

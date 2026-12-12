@@ -150,6 +150,17 @@ In the row's integer encoding `I`, for every `d ≥ 2`:
 * Ops in place: `addImpl`, `subImpl`, `mulImpl`, `pushImpl k` (1 step), `dropImpl`, `dupImpl`,
   `swapImpl`, `overImpl`, `rotImpl`; `impl6` / `impl8` package any stack-0 → stack-1 run lemma.
 
+## Loops over records (`MoveNat`, `Loop`, `Side`, `Fold`)
+
+* `MoveNat.moveNat_run`: move one encoded number between stacks, order kept (generic stack count).
+* `Loop.loopP_run`: while stack 0 is nonempty run `body`; each pass consumes one nonempty record.
+* `Side`: 9 stacks, stack 8 a side store; `up_go` runs any `Impl` program with the store untouched;
+  `load_run` / `store_run` move a `K`-number state between the store and stack 0.
+* `Fold.foldP_run`: given an `Impl` step `(state, record) ↦ state'` keeping the state at `K` numbers,
+  `foldP` turns `rs.flatMap er` (on stack 0) with state `z₀` into state `rs.foldl g z₀`, in at most
+  `|rs| · (T (B + N) + 4B + 16K + 5) + 2` steps (`B` bounds the encoded state, `N` the input).
+  This handles inputs with an unbounded number of records, such as the `m` constraint rows of KANNAN-ILP.
+
 ## Row 4c13797fdedc (succinct 3-SAT tableau, piece 2): PROVED
 
 `TMC.SuccMain.main` proves the row's exact statement (axioms: propext, Classical.choice, Quot.sound).
