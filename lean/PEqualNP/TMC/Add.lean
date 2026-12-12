@@ -235,6 +235,25 @@ theorem add_polyTime : PEqualNP.Library.ComputableInPolyTime
     convert hr using 3
     simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
 
+/-- `add_polyTime` with its step bound `10 n + 30` kept explicit. -/
+theorem add_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    PEqualNP.CircuitLowerBounds.encodeNat (fun p => p.1 + p.2) (fun n => 10 * n + 30) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ prog 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 30) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := prog_run (Nat.bits p.1) (Nat.bits p.2)
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs] at ht ⊢
+    have : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    simp [pairs] at this
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+    rw [show PEqualNP.CircuitLowerBounds.encodeNat (p.1 + p.2) =
+      pairs (addc false (Nat.bits p.1) (Nat.bits p.2)) ++ [false] by
+      rw [← bits_add']; rfl]
+    convert hr using 3
+    simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
 end TMC.Add
 
 #print axioms TMC.Add.add_polyTime

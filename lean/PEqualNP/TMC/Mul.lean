@@ -257,6 +257,32 @@ theorem mul_polyTime : PEqualNP.Library.ComputableInPolyTime
     convert hr using 3
     simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
 
+/-- `mul_polyTime` with its step bound kept explicit. -/
+theorem mul_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    PEqualNP.CircuitLowerBounds.encodeNat (fun p => p.1 * p.2) (fun n => 10 * n ^ 2 + 60 * n + 70) := by
+  refine computableInTime (Γ := fun _ : Fin 8 => Bool) (σ := Option Bool) _ _ _ mulProg 0 1 none
+    (Equiv.refl _) (Equiv.refl _)
+    (fun n => 10 * n ^ 2 + 60 * n + 70) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := mulProg_run (Nat.bits p.1) (Nat.bits p.2) []
+  simp only [List.length_nil, mul_zero, add_zero] at ht
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat]
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2)).length = 2 * (Nat.bits p.2).length := length_pairs _
+    simp [pairs] at h1 h2
+    rw [h1, h2]
+    nlinarith
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS8_0, initS8_1]
+    have hv : val (Ps (Nat.bits p.1) (Nat.bits p.2) (Nat.bits p.1).length) = p.1 * p.2 := by
+      rw [val_Ps, List.take_of_length_le le_rfl, val_bits, val_bits]
+    have hout : PEqualNP.CircuitLowerBounds.encodeNat (p.1 * p.2) =
+        pairs (norm (Ps (Nat.bits p.1) (Nat.bits p.2) (Nat.bits p.1).length)) ++ [false] := by
+      rw [← hv]; show pairs (Nat.bits _) ++ [false] = _; rw [bits_val_norm]
+    rw [hout]
+    convert hr using 3
+    simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
 open PEqualNP.CircuitLowerBounds in
 /-- **Calculator multiplication**: `(a, b, r) ↦ (a * b, r)`. -/
 theorem mulR_polyTime : PEqualNP.Library.ComputableInPolyTime
@@ -265,6 +291,33 @@ theorem mulR_polyTime : PEqualNP.Library.ComputableInPolyTime
   refine computableInPolyTime (Γ := fun _ : Fin 8 => Bool) (σ := Option Bool) _ _ _ mulProg 0 1 none
     (Equiv.refl _) (Equiv.refl _)
     (Polynomial.C 10 * Polynomial.X ^ 2 + Polynomial.C 60 * Polynomial.X + Polynomial.C 70) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := mulProg_run (Nat.bits p.1) (Nat.bits p.2.1) p.2.2
+  refine ⟨t, ?_, ?_⟩
+  · simp [encodeNat]
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2.1)).length = 2 * (Nat.bits p.2.1).length := length_pairs _
+    simp [pairs] at h1 h2
+    rw [h1, h2]
+    nlinarith
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS8_0, initS8_1]
+    have hv : val (Ps (Nat.bits p.1) (Nat.bits p.2.1) (Nat.bits p.1).length) = p.1 * p.2.1 := by
+      rw [val_Ps, List.take_of_length_le le_rfl, val_bits, val_bits]
+    have hout : encodeNat (p.1 * p.2.1) =
+        pairs (norm (Ps (Nat.bits p.1) (Nat.bits p.2.1) (Nat.bits p.1).length)) ++ [false] := by
+      rw [← hv]; show pairs (Nat.bits _) ++ [false] = _; rw [bits_val_norm]
+    rw [hout]
+    convert hr using 3
+    · simp [encodeNat, pairs]
+    · simp
+
+open PEqualNP.CircuitLowerBounds in
+/-- `mulR_polyTime` with its step bound kept explicit. -/
+theorem mulR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (p.1 * p.2.1, p.2.2)) (fun n => 10 * n ^ 2 + 60 * n + 70) := by
+  refine computableInTime (Γ := fun _ : Fin 8 => Bool) (σ := Option Bool) _ _ _ mulProg 0 1 none
+    (Equiv.refl _) (Equiv.refl _)
+    (fun n => 10 * n ^ 2 + 60 * n + 70) (fun p => ?_)
   obtain ⟨t, ht, hr⟩ := mulProg_run (Nat.bits p.1) (Nat.bits p.2.1) p.2.2
   refine ⟨t, ?_, ?_⟩
   · simp [encodeNat]

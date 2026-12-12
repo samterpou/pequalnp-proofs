@@ -98,6 +98,23 @@ composable lemma style: hypotheses only on the stacks read, result as `Function.
 `tmc-bundle/TMCBundle.lean` is all of the above in one file importing only `Mathlib` and
 `PEqualNP.Defs.Base` (about 7600 lines including the Library pairing machines it uses, about 40 s to check). Copy what you need into a hand-in.
 
+## Explicit time bounds (`Timed.lean`, `TimedNum.lean`)
+
+`ComputableInPolyTime` hides the polynomial; rows that fix the step bound (`ComputableInTime … T`,
+e.g. KANNAN-ILP 2b49f8e69cde, where the degree must not grow with the dimension) need it explicit.
+
+* Every arithmetic machine has a `_time` twin with its bound: `Add.add_time` (`10n+30`),
+  `Sub.sub_time` (`10n+40`), `Mul.mul_time` (`10n²+60n+70`), `Cmp.le_time`/`lt_time`/`eq_time` (`10n+30`),
+  `MaxMin.max_time`/`min_time`, the calculator `Calc.addR_time`/`subR_time`/`Mul.mulR_time`,
+  `Stack.*R_time`, and the frameworks `ZipN.zipN_time`, `ZipNat.zip_time`, `ZipSel.zipSel_time`, `Calc.zipNR_time`.
+  (`work`-side generator: `mktime.py` turns a `_polyTime` proof into its `_time` twin.)
+* `Timed`: `gfirstL_time` (typed first-component, output length bounded by a monotone function),
+  `dupT_time`, `swapT_time` (`4n+4`), `firstT_time`, `fan_time`, `mono` (weaken the bound).
+* `TimedNum.TB ea eb f T L`: a bundle (time `T`, output length `L`, both monotone). Combinators
+  `fanC`, `comp`, `bin` with explicit formulas; bundles `addTB`, `subTB`, `mulTB`, `ltTB`, `leTB`, `eqTB`.
+  Encoding note for KANNAN: the row's `G r` is literally `encodeNat r`, and `I z` is
+  `decide (0 ≤ z) :: encodeNat |z| ++ [false]`.
+
 ## Row 4c13797fdedc (succinct 3-SAT tableau, piece 2): PROVED
 
 `TMC.SuccMain.main` proves the row's exact statement (axioms: propext, Classical.choice, Quot.sound).

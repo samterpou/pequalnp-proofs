@@ -268,4 +268,35 @@ theorem zipN_polyTime (f : ℕ × ℕ → ℕ) (hfe : ∀ c, (fe c).length ≤ 1
     convert hr using 3
     simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
 
+/-- `zipN_polyTime` with its step bound kept explicit. -/
+theorem zipN_time (f : ℕ × ℕ → ℕ) (hfe : ∀ c, (fe c).length ≤ 1)
+    (hf : ∀ p : ℕ × ℕ, f p = if clr (st stp (Nat.bits p.1) (Nat.bits p.2)
+      (max (Nat.bits p.1).length (Nat.bits p.2).length)) then 0
+      else val (resN stp o fe (Nat.bits p.1) (Nat.bits p.2))) :
+    PEqualNP.Library.ComputableInTime
+      (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+      PEqualNP.CircuitLowerBounds.encodeNat f (fun n => 10 * n + 40) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (progN stp o fe clr) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 40) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := progN_run stp o fe clr (Nat.bits p.1) (Nat.bits p.2) hfe
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat] at ht ⊢
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2)).length = 2 * (Nat.bits p.2).length := length_pairs _
+    simp [pairs] at h1 h2
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+    have hout : PEqualNP.CircuitLowerBounds.encodeNat (f p) =
+        pairs (if clr (st stp (Nat.bits p.1) (Nat.bits p.2)
+          (max (Nat.bits p.1).length (Nat.bits p.2).length)) then [] else
+          norm (resN stp o fe (Nat.bits p.1) (Nat.bits p.2))) ++ [false] := by
+      rw [hf]
+      split_ifs
+      · rfl
+      · show pairs (Nat.bits _) ++ [false] = _
+        rw [bits_val_norm]
+    rw [hout]
+    convert hr using 3
+    simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
 end TMC.ZipN

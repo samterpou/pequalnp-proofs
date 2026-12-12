@@ -175,6 +175,38 @@ theorem zipNR_polyTime (f : ℕ × ℕ → ℕ) (hfe : ∀ c, (fe c).length ≤ 
     · simp [encodeNat, pairs]
     · simp
 
+open PEqualNP.CircuitLowerBounds in
+/-- `zipNR_polyTime` with its step bound kept explicit. -/
+theorem zipNR_time (f : ℕ × ℕ → ℕ) (hfe : ∀ c, (fe c).length ≤ 1)
+    (hf : ∀ p : ℕ × ℕ, f p = if clr (st stp (Nat.bits p.1) (Nat.bits p.2)
+      (max (Nat.bits p.1).length (Nat.bits p.2).length)) then 0
+      else val (resN stp o fe (Nat.bits p.1) (Nat.bits p.2))) :
+    PEqualNP.Library.ComputableInTime
+      (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+      (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (f (p.1, p.2.1), p.2.2)) (fun n => 10 * n + 40) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (progNR stp o fe clr) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 40) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := progNR_run stp o fe clr (Nat.bits p.1) (Nat.bits p.2.1) p.2.2 hfe
+  refine ⟨t, ?_, ?_⟩
+  · simp [encodeNat] at ht ⊢
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2.1)).length = 2 * (Nat.bits p.2.1).length := length_pairs _
+    simp [pairs] at h1 h2
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+    have hout : encodeNat (f (p.1, p.2.1)) = pairs (if clr (st stp (Nat.bits p.1) (Nat.bits p.2.1)
+          (max (Nat.bits p.1).length (Nat.bits p.2.1).length)) then [] else
+          norm (resN stp o fe (Nat.bits p.1) (Nat.bits p.2.1))) ++ [false] := by
+      rw [hf]
+      split_ifs
+      · rfl
+      · show pairs (Nat.bits _) ++ [false] = _
+        rw [bits_val_norm]
+    rw [hout]
+    convert hr using 3
+    · simp [encodeNat, pairs]
+    · simp
+
 /-! ### calculator operations -/
 
 theorem st_add (A B : List Bool) : ∀ i, st (fun c x y => maj x y c) A B i = cs false A B i := by
@@ -200,10 +232,44 @@ theorem addR_polyTime : PEqualNP.Library.ComputableInPolyTime
   simp
 
 open PEqualNP.CircuitLowerBounds in
+/-- `addR_polyTime` with its step bound kept explicit. -/
+theorem addR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (p.1 + p.2.1, p.2.2)) (fun n => 10 * n + 40) := by
+  refine zipNR_time (fun c x y => maj x y c) (fun c x y => sbit x y c) cst (fun _ => false)
+    (fun p => p.1 + p.2) (fun c => by cases c <;> simp [cst]) (fun p => ?_)
+  simp only [Bool.false_eq_true, ite_false, resN, obits, st_add]
+  have hadd := addc_prefix false (Nat.bits p.1) (Nat.bits p.2) _ le_rfl
+  rw [List.drop_eq_nil_of_le (le_max_left _ _), List.drop_eq_nil_of_le (le_max_right _ _)] at hadd
+  have hcst : ∀ c, addc c [] [] = cst c := fun c => by cases c <;> simp [addc, cst]
+  rw [hcst] at hadd
+  have : (List.map (fun j => sbit (hd0 (List.drop j (Nat.bits p.1))) (hd0 (List.drop j (Nat.bits p.2)))
+      (cs false (Nat.bits p.1) (Nat.bits p.2) j)) (List.range (max (Nat.bits p.1).length (Nat.bits p.2).length))) =
+      List.map (ob false (Nat.bits p.1) (Nat.bits p.2)) (List.range (max (Nat.bits p.1).length (Nat.bits p.2).length)) := rfl
+  rw [this, ← hadd, TMC.MulMath.val_addc, val_bits, val_bits]
+  simp
+
+open PEqualNP.CircuitLowerBounds in
 theorem subR_polyTime : PEqualNP.Library.ComputableInPolyTime
     (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
     (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (p.1 - p.2.1, p.2.2)) := by
   refine zipNR_polyTime TMC.Sub.bor TMC.Sub.dif (fun _ => []) id (fun p => p.1 - p.2) (by simp) (fun p => ?_)
+  have hi := TMC.Sub.sub_inv (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length)
+  have hl := TMC.Sub.val_obits_lt TMC.Sub.bor TMC.Sub.dif (Nat.bits p.1) (Nat.bits p.2)
+    (max (Nat.bits p.1).length (Nat.bits p.2).length)
+  rw [val_take_len _ _ (le_max_left _ _), val_take_len _ _ (le_max_right _ _), val_bits, val_bits] at hi
+  simp only [resN, List.append_nil, id]
+  generalize val (obits TMC.Sub.bor TMC.Sub.dif (Nat.bits p.1) (Nat.bits p.2) _) = vo at *
+  generalize 2 ^ _ = P at *
+  cases h : st TMC.Sub.bor (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length) <;>
+    simp [h] at hi ⊢ <;> omega
+
+open PEqualNP.CircuitLowerBounds in
+/-- `subR_polyTime` with its step bound kept explicit. -/
+theorem subR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (p.1 - p.2.1, p.2.2)) (fun n => 10 * n + 40) := by
+  refine zipNR_time TMC.Sub.bor TMC.Sub.dif (fun _ => []) id (fun p => p.1 - p.2) (by simp) (fun p => ?_)
   have hi := TMC.Sub.sub_inv (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length)
   have hl := TMC.Sub.val_obits_lt TMC.Sub.bor TMC.Sub.dif (Nat.bits p.1) (Nat.bits p.2)
     (max (Nat.bits p.1).length (Nat.bits p.2).length)

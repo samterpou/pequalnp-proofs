@@ -1271,6 +1271,25 @@ theorem add_polyTime : PEqualNP.Library.ComputableInPolyTime
     convert hr using 3
     simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
 
+/-- `add_polyTime` with its step bound `10 n + 30` kept explicit. -/
+theorem add_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    PEqualNP.CircuitLowerBounds.encodeNat (fun p => p.1 + p.2) (fun n => 10 * n + 30) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ prog 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 30) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := prog_run (Nat.bits p.1) (Nat.bits p.2)
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs] at ht ⊢
+    have : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    simp [pairs] at this
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+    rw [show PEqualNP.CircuitLowerBounds.encodeNat (p.1 + p.2) =
+      pairs (addc false (Nat.bits p.1) (Nat.bits p.2)) ++ [false] by
+      rw [← bits_add']; rfl]
+    convert hr using 3
+    simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
 end TMC.Add
 
 #print axioms TMC.Add.add_polyTime
@@ -1532,6 +1551,26 @@ theorem zip_polyTime {β : Type} (eb : β → List Bool) (f : ℕ × ℕ → β)
     convert hr using 3
     simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
 
+/-- `zip_polyTime` with its step bound kept explicit. -/
+theorem zip_time {β : Type} (eb : β → List Bool) (f : ℕ × ℕ → β)
+    (hout : ∀ c x y, (out c x y).length ≤ 2) (hfin : ∀ c, (fin c).length ≤ 3)
+    (hf : ∀ p : ℕ × ℕ, eb (f p) = zipOut stp out fin (Nat.bits p.1) (Nat.bits p.2)) :
+    PEqualNP.Library.ComputableInTime
+      (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+      eb f (fun n => 10 * n + 30) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (progZ stp out fin) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 30) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := progZ_run stp out fin (Nat.bits p.1) (Nat.bits p.2) hout hfin
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat] at ht ⊢
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2)).length = 2 * (Nat.bits p.2).length := length_pairs _
+    simp [pairs] at h1 h2
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, hf]
+    convert hr using 3
+    simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
 end TMC.ZipNat
 end
 
@@ -1615,6 +1654,18 @@ theorem le_polyTime : PEqualNP.Library.ComputableInPolyTime
   simp only [Computability.encodeBool, List.cons.injEq, and_true]
   by_cases h : p.1 ≤ p.2 <;> simp [h] <;> omega
 
+/-- `le_polyTime` with its step bound kept explicit. -/
+theorem le_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    Computability.encodeBool (fun p => decide (p.1 ≤ p.2)) (fun n => 10 * n + 30) := by
+  refine zip_time gtStp (fun _ _ _ => []) (fun c => [!c]) Computability.encodeBool _
+    (by simp) (by simp) (fun p => ?_)
+  simp only [zipOut, show oz gtStp (fun _ _ _ => []) (Nat.bits p.1) (Nat.bits p.2) = fun _ => [] from rfl,
+    flatMap_nil', List.nil_append, st_gt]
+  rw [val_take_len _ _ (le_max_left _ _), val_take_len _ _ (le_max_right _ _), val_bits, val_bits]
+  simp only [Computability.encodeBool, List.cons.injEq, and_true]
+  by_cases h : p.1 ≤ p.2 <;> simp [h] <;> omega
+
 /-! ### `a < b` -/
 
 def geStp (c x y : Bool) : Bool := (x && !y) || (!x && !y && c) || (x && y && c)
@@ -1624,6 +1675,23 @@ theorem lt_polyTime : PEqualNP.Library.ComputableInPolyTime
     Computability.encodeBool (fun p => decide (p.1 < p.2)) := by
   -- a < b ↔ ¬ (b ≤ a): run `gtStp` with the roles swapped
   refine zip_polyTime (fun c x y => gtStp c y x) (fun _ _ _ => []) (fun c => [c]) Computability.encodeBool _
+    (by simp) (by simp) (fun p => ?_)
+  have hsw : ∀ i, st (fun c x y => gtStp c y x) (Nat.bits p.1) (Nat.bits p.2) i =
+      st gtStp (Nat.bits p.2) (Nat.bits p.1) i := by
+    intro i; induction i with
+    | zero => rfl
+    | succ i ih => simp only [st, ih]
+  simp only [zipOut, show oz (fun c x y => gtStp c y x) (fun _ _ _ => []) (Nat.bits p.1) (Nat.bits p.2) =
+    fun _ => [] from rfl, flatMap_nil', List.nil_append, hsw, st_gt]
+  rw [val_take_len _ _ (le_max_right _ _), val_take_len _ _ (le_max_left _ _), val_bits, val_bits]
+  simp [Computability.encodeBool]
+
+/-- `lt_polyTime` with its step bound kept explicit. -/
+theorem lt_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    Computability.encodeBool (fun p => decide (p.1 < p.2)) (fun n => 10 * n + 30) := by
+  -- a < b ↔ ¬ (b ≤ a): run `gtStp` with the roles swapped
+  refine zip_time (fun c x y => gtStp c y x) (fun _ _ _ => []) (fun c => [c]) Computability.encodeBool _
     (by simp) (by simp) (fun p => ?_)
   have hsw : ∀ i, st (fun c x y => gtStp c y x) (Nat.bits p.1) (Nat.bits p.2) i =
       st gtStp (Nat.bits p.2) (Nat.bits p.1) i := by
@@ -1657,6 +1725,17 @@ theorem eq_polyTime : PEqualNP.Library.ComputableInPolyTime
     (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
     Computability.encodeBool (fun p => decide (p.1 = p.2)) := by
   refine zip_polyTime neStp (fun _ _ _ => []) (fun c => [!c]) Computability.encodeBool _
+    (by simp) (by simp) (fun p => ?_)
+  simp only [zipOut, show oz neStp (fun _ _ _ => []) (Nat.bits p.1) (Nat.bits p.2) = fun _ => [] from rfl,
+    flatMap_nil', List.nil_append, st_ne]
+  rw [val_take_len _ _ (le_max_left _ _), val_take_len _ _ (le_max_right _ _), val_bits, val_bits]
+  simp [Computability.encodeBool]
+
+/-- `eq_polyTime` with its step bound kept explicit. -/
+theorem eq_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    Computability.encodeBool (fun p => decide (p.1 = p.2)) (fun n => 10 * n + 30) := by
+  refine zip_time neStp (fun _ _ _ => []) (fun c => [!c]) Computability.encodeBool _
     (by simp) (by simp) (fun p => ?_)
   simp only [zipOut, show oz neStp (fun _ _ _ => []) (Nat.bits p.1) (Nat.bits p.2) = fun _ => [] from rfl,
     flatMap_nil', List.nil_append, st_ne]
@@ -1921,6 +2000,37 @@ theorem zipN_polyTime (f : ℕ × ℕ → ℕ) (hfe : ∀ c, (fe c).length ≤ 1
       PEqualNP.CircuitLowerBounds.encodeNat f := by
   refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (progN stp o fe clr) 0 1 none
     (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 40) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := progN_run stp o fe clr (Nat.bits p.1) (Nat.bits p.2) hfe
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat] at ht ⊢
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2)).length = 2 * (Nat.bits p.2).length := length_pairs _
+    simp [pairs] at h1 h2
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+    have hout : PEqualNP.CircuitLowerBounds.encodeNat (f p) =
+        pairs (if clr (st stp (Nat.bits p.1) (Nat.bits p.2)
+          (max (Nat.bits p.1).length (Nat.bits p.2).length)) then [] else
+          norm (resN stp o fe (Nat.bits p.1) (Nat.bits p.2))) ++ [false] := by
+      rw [hf]
+      split_ifs
+      · rfl
+      · show pairs (Nat.bits _) ++ [false] = _
+        rw [bits_val_norm]
+    rw [hout]
+    convert hr using 3
+    simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
+/-- `zipN_polyTime` with its step bound kept explicit. -/
+theorem zipN_time (f : ℕ × ℕ → ℕ) (hfe : ∀ c, (fe c).length ≤ 1)
+    (hf : ∀ p : ℕ × ℕ, f p = if clr (st stp (Nat.bits p.1) (Nat.bits p.2)
+      (max (Nat.bits p.1).length (Nat.bits p.2).length)) then 0
+      else val (resN stp o fe (Nat.bits p.1) (Nat.bits p.2))) :
+    PEqualNP.Library.ComputableInTime
+      (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+      PEqualNP.CircuitLowerBounds.encodeNat f (fun n => 10 * n + 40) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (progN stp o fe clr) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 40) (fun p => ?_)
   obtain ⟨t, ht, hr⟩ := progN_run stp o fe clr (Nat.bits p.1) (Nat.bits p.2) hfe
   refine ⟨t, ?_, ?_⟩
   · simp [PEqualNP.CircuitLowerBounds.encodeNat] at ht ⊢
@@ -2233,6 +2343,32 @@ theorem zipSel_polyTime (f : ℕ × ℕ → ℕ)
     · rw [hout]; convert hr using 3 <;> simp [hs, PEqualNP.CircuitLowerBounds.encodeNat, pairs]
     · rw [hout]; convert hr using 3 <;> simp [hs, PEqualNP.CircuitLowerBounds.encodeNat, pairs]
 
+/-- `zipSel_polyTime` with its step bound kept explicit. -/
+theorem zipSel_time (f : ℕ × ℕ → ℕ)
+    (hf : ∀ p : ℕ × ℕ, f p =
+      if sel (st stp (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length))
+      then val (obits stp o1 (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length))
+      else val (obits stp o2 (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length))) :
+    PEqualNP.Library.ComputableInTime
+      (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+      PEqualNP.CircuitLowerBounds.encodeNat f (fun n => 10 * n + 40) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (progS stp o1 o2 sel) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 40) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := progS_run stp o1 o2 sel (Nat.bits p.1) (Nat.bits p.2)
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat] at ht ⊢
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2)).length = 2 * (Nat.bits p.2).length := length_pairs _
+    simp [pairs] at h1 h2
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+    have hout : ∀ R, PEqualNP.CircuitLowerBounds.encodeNat (val R) = pairs (norm R) ++ [false] := by
+      intro R; show pairs (Nat.bits _) ++ [false] = _; rw [bits_val_norm]
+    rw [hf]
+    split_ifs with hs
+    · rw [hout]; convert hr using 3 <;> simp [hs, PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+    · rw [hout]; convert hr using 3 <;> simp [hs, PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
 end TMC.ZipSel
 end
 
@@ -2291,6 +2427,20 @@ theorem sub_polyTime : PEqualNP.Library.ComputableInPolyTime
   cases h : st bor (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length) <;>
     simp [h] at hi ⊢ <;> omega
 
+/-- `sub_polyTime` with its step bound kept explicit. -/
+theorem sub_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    PEqualNP.CircuitLowerBounds.encodeNat (fun p => p.1 - p.2) (fun n => 10 * n + 40) := by
+  refine zipN_time bor dif (fun _ => []) id _ (by simp) (fun p => ?_)
+  have hi := sub_inv (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length)
+  have hl := val_obits_lt bor dif (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length)
+  rw [val_take_len _ _ (le_max_left _ _), val_take_len _ _ (le_max_right _ _), val_bits, val_bits] at hi
+  simp only [resN, List.append_nil, id]
+  generalize val (obits bor dif (Nat.bits p.1) (Nat.bits p.2) _) = vo at *
+  generalize 2 ^ _ = P at *
+  cases h : st bor (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length) <;>
+    simp [h] at hi ⊢ <;> omega
+
 end TMC.Sub
 
 #print axioms TMC.Sub.sub_polyTime
@@ -2325,10 +2475,28 @@ theorem max_polyTime : PEqualNP.Library.ComputableInPolyTime
     val_take_len _ _ (le_max_right _ _), val_bits, val_bits]
   by_cases h : p.2 < p.1 <;> simp [h] <;> omega
 
+/-- `max_polyTime` with its step bound kept explicit. -/
+theorem max_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    PEqualNP.CircuitLowerBounds.encodeNat (fun p => max p.1 p.2) (fun n => 10 * n + 40) := by
+  refine zipSel_time gtStp (fun _ x _ => x) (fun _ _ y => y) id _ (fun p => ?_)
+  rw [val_obits_fst, val_obits_snd, st_gt, val_take_len _ _ (le_max_left _ _),
+    val_take_len _ _ (le_max_right _ _), val_bits, val_bits]
+  by_cases h : p.2 < p.1 <;> simp [h] <;> omega
+
 theorem min_polyTime : PEqualNP.Library.ComputableInPolyTime
     (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
     PEqualNP.CircuitLowerBounds.encodeNat (fun p => min p.1 p.2) := by
   refine zipSel_polyTime gtStp (fun _ _ y => y) (fun _ x _ => x) id _ (fun p => ?_)
+  rw [val_obits_fst, val_obits_snd, st_gt, val_take_len _ _ (le_max_left _ _),
+    val_take_len _ _ (le_max_right _ _), val_bits, val_bits]
+  by_cases h : p.2 < p.1 <;> simp [h] <;> omega
+
+/-- `min_polyTime` with its step bound kept explicit. -/
+theorem min_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    PEqualNP.CircuitLowerBounds.encodeNat (fun p => min p.1 p.2) (fun n => 10 * n + 40) := by
+  refine zipSel_time gtStp (fun _ _ y => y) (fun _ x _ => x) id _ (fun p => ?_)
   rw [val_obits_fst, val_obits_snd, st_gt, val_take_len _ _ (le_max_left _ _),
     val_take_len _ _ (le_max_right _ _), val_bits, val_bits]
   by_cases h : p.2 < p.1 <;> simp [h] <;> omega
@@ -2850,6 +3018,32 @@ theorem mul_polyTime : PEqualNP.Library.ComputableInPolyTime
     convert hr using 3
     simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
 
+/-- `mul_polyTime` with its step bound kept explicit. -/
+theorem mul_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+    PEqualNP.CircuitLowerBounds.encodeNat (fun p => p.1 * p.2) (fun n => 10 * n ^ 2 + 60 * n + 70) := by
+  refine computableInTime (Γ := fun _ : Fin 8 => Bool) (σ := Option Bool) _ _ _ mulProg 0 1 none
+    (Equiv.refl _) (Equiv.refl _)
+    (fun n => 10 * n ^ 2 + 60 * n + 70) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := mulProg_run (Nat.bits p.1) (Nat.bits p.2) []
+  simp only [List.length_nil, mul_zero, add_zero] at ht
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat]
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2)).length = 2 * (Nat.bits p.2).length := length_pairs _
+    simp [pairs] at h1 h2
+    rw [h1, h2]
+    nlinarith
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS8_0, initS8_1]
+    have hv : val (Ps (Nat.bits p.1) (Nat.bits p.2) (Nat.bits p.1).length) = p.1 * p.2 := by
+      rw [val_Ps, List.take_of_length_le le_rfl, val_bits, val_bits]
+    have hout : PEqualNP.CircuitLowerBounds.encodeNat (p.1 * p.2) =
+        pairs (norm (Ps (Nat.bits p.1) (Nat.bits p.2) (Nat.bits p.1).length)) ++ [false] := by
+      rw [← hv]; show pairs (Nat.bits _) ++ [false] = _; rw [bits_val_norm]
+    rw [hout]
+    convert hr using 3
+    simp [PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
 open PEqualNP.CircuitLowerBounds in
 /-- **Calculator multiplication**: `(a, b, r) ↦ (a * b, r)`. -/
 theorem mulR_polyTime : PEqualNP.Library.ComputableInPolyTime
@@ -2858,6 +3052,33 @@ theorem mulR_polyTime : PEqualNP.Library.ComputableInPolyTime
   refine computableInPolyTime (Γ := fun _ : Fin 8 => Bool) (σ := Option Bool) _ _ _ mulProg 0 1 none
     (Equiv.refl _) (Equiv.refl _)
     (Polynomial.C 10 * Polynomial.X ^ 2 + Polynomial.C 60 * Polynomial.X + Polynomial.C 70) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := mulProg_run (Nat.bits p.1) (Nat.bits p.2.1) p.2.2
+  refine ⟨t, ?_, ?_⟩
+  · simp [encodeNat]
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2.1)).length = 2 * (Nat.bits p.2.1).length := length_pairs _
+    simp [pairs] at h1 h2
+    rw [h1, h2]
+    nlinarith
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS8_0, initS8_1]
+    have hv : val (Ps (Nat.bits p.1) (Nat.bits p.2.1) (Nat.bits p.1).length) = p.1 * p.2.1 := by
+      rw [val_Ps, List.take_of_length_le le_rfl, val_bits, val_bits]
+    have hout : encodeNat (p.1 * p.2.1) =
+        pairs (norm (Ps (Nat.bits p.1) (Nat.bits p.2.1) (Nat.bits p.1).length)) ++ [false] := by
+      rw [← hv]; show pairs (Nat.bits _) ++ [false] = _; rw [bits_val_norm]
+    rw [hout]
+    convert hr using 3
+    · simp [encodeNat, pairs]
+    · simp
+
+open PEqualNP.CircuitLowerBounds in
+/-- `mulR_polyTime` with its step bound kept explicit. -/
+theorem mulR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (p.1 * p.2.1, p.2.2)) (fun n => 10 * n ^ 2 + 60 * n + 70) := by
+  refine computableInTime (Γ := fun _ : Fin 8 => Bool) (σ := Option Bool) _ _ _ mulProg 0 1 none
+    (Equiv.refl _) (Equiv.refl _)
+    (fun n => 10 * n ^ 2 + 60 * n + 70) (fun p => ?_)
   obtain ⟨t, ht, hr⟩ := mulProg_run (Nat.bits p.1) (Nat.bits p.2.1) p.2.2
   refine ⟨t, ?_, ?_⟩
   · simp [encodeNat]
@@ -3062,6 +3283,38 @@ theorem zipNR_polyTime (f : ℕ × ℕ → ℕ) (hfe : ∀ c, (fe c).length ≤ 
     · simp [encodeNat, pairs]
     · simp
 
+open PEqualNP.CircuitLowerBounds in
+/-- `zipNR_polyTime` with its step bound kept explicit. -/
+theorem zipNR_time (f : ℕ × ℕ → ℕ) (hfe : ∀ c, (fe c).length ≤ 1)
+    (hf : ∀ p : ℕ × ℕ, f p = if clr (st stp (Nat.bits p.1) (Nat.bits p.2)
+      (max (Nat.bits p.1).length (Nat.bits p.2).length)) then 0
+      else val (resN stp o fe (Nat.bits p.1) (Nat.bits p.2))) :
+    PEqualNP.Library.ComputableInTime
+      (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+      (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (f (p.1, p.2.1), p.2.2)) (fun n => 10 * n + 40) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (progNR stp o fe clr) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 40) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := progNR_run stp o fe clr (Nat.bits p.1) (Nat.bits p.2.1) p.2.2 hfe
+  refine ⟨t, ?_, ?_⟩
+  · simp [encodeNat] at ht ⊢
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2.1)).length = 2 * (Nat.bits p.2.1).length := length_pairs _
+    simp [pairs] at h1 h2
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+    have hout : encodeNat (f (p.1, p.2.1)) = pairs (if clr (st stp (Nat.bits p.1) (Nat.bits p.2.1)
+          (max (Nat.bits p.1).length (Nat.bits p.2.1).length)) then [] else
+          norm (resN stp o fe (Nat.bits p.1) (Nat.bits p.2.1))) ++ [false] := by
+      rw [hf]
+      split_ifs
+      · rfl
+      · show pairs (Nat.bits _) ++ [false] = _
+        rw [bits_val_norm]
+    rw [hout]
+    convert hr using 3
+    · simp [encodeNat, pairs]
+    · simp
+
 /-! ### calculator operations -/
 
 theorem st_add (A B : List Bool) : ∀ i, st (fun c x y => maj x y c) A B i = cs false A B i := by
@@ -3087,10 +3340,44 @@ theorem addR_polyTime : PEqualNP.Library.ComputableInPolyTime
   simp
 
 open PEqualNP.CircuitLowerBounds in
+/-- `addR_polyTime` with its step bound kept explicit. -/
+theorem addR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (p.1 + p.2.1, p.2.2)) (fun n => 10 * n + 40) := by
+  refine zipNR_time (fun c x y => maj x y c) (fun c x y => sbit x y c) cst (fun _ => false)
+    (fun p => p.1 + p.2) (fun c => by cases c <;> simp [cst]) (fun p => ?_)
+  simp only [Bool.false_eq_true, ite_false, resN, obits, st_add]
+  have hadd := addc_prefix false (Nat.bits p.1) (Nat.bits p.2) _ le_rfl
+  rw [List.drop_eq_nil_of_le (le_max_left _ _), List.drop_eq_nil_of_le (le_max_right _ _)] at hadd
+  have hcst : ∀ c, addc c [] [] = cst c := fun c => by cases c <;> simp [addc, cst]
+  rw [hcst] at hadd
+  have : (List.map (fun j => sbit (hd0 (List.drop j (Nat.bits p.1))) (hd0 (List.drop j (Nat.bits p.2)))
+      (cs false (Nat.bits p.1) (Nat.bits p.2) j)) (List.range (max (Nat.bits p.1).length (Nat.bits p.2).length))) =
+      List.map (ob false (Nat.bits p.1) (Nat.bits p.2)) (List.range (max (Nat.bits p.1).length (Nat.bits p.2).length)) := rfl
+  rw [this, ← hadd, TMC.MulMath.val_addc, val_bits, val_bits]
+  simp
+
+open PEqualNP.CircuitLowerBounds in
 theorem subR_polyTime : PEqualNP.Library.ComputableInPolyTime
     (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
     (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (p.1 - p.2.1, p.2.2)) := by
   refine zipNR_polyTime TMC.Sub.bor TMC.Sub.dif (fun _ => []) id (fun p => p.1 - p.2) (by simp) (fun p => ?_)
+  have hi := TMC.Sub.sub_inv (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length)
+  have hl := TMC.Sub.val_obits_lt TMC.Sub.bor TMC.Sub.dif (Nat.bits p.1) (Nat.bits p.2)
+    (max (Nat.bits p.1).length (Nat.bits p.2).length)
+  rw [val_take_len _ _ (le_max_left _ _), val_take_len _ _ (le_max_right _ _), val_bits, val_bits] at hi
+  simp only [resN, List.append_nil, id]
+  generalize val (obits TMC.Sub.bor TMC.Sub.dif (Nat.bits p.1) (Nat.bits p.2) _) = vo at *
+  generalize 2 ^ _ = P at *
+  cases h : st TMC.Sub.bor (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length) <;>
+    simp [h] at hi ⊢ <;> omega
+
+open PEqualNP.CircuitLowerBounds in
+/-- `subR_polyTime` with its step bound kept explicit. -/
+theorem subR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun p => (p.1 - p.2.1, p.2.2)) (fun n => 10 * n + 40) := by
+  refine zipNR_time TMC.Sub.bor TMC.Sub.dif (fun _ => []) id (fun p => p.1 - p.2) (by simp) (fun p => ?_)
   have hi := TMC.Sub.sub_inv (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length)
   have hl := TMC.Sub.val_obits_lt TMC.Sub.bor TMC.Sub.dif (Nat.bits p.1) (Nat.bits p.2)
     (max (Nat.bits p.1).length (Nat.bits p.2).length)
@@ -3197,6 +3484,21 @@ theorem dupR_polyTime : PEqualNP.Library.ComputableInPolyTime
   simp [pairs] at h1
   omega
 
+/-- `dupR_polyTime` with its step bound kept explicit. -/
+theorem dupR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × List Bool => encodeNat p.1 ++ p.2)
+    (fun q : ℕ × ℕ × List Bool => encodeNat q.1 ++ encodeNat q.2.1 ++ q.2.2) (fun p => (p.1, p.1, p.2)) (fun n => 10 * n + 20) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ dupP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 20) (fun p => ?_)
+  have hr := dupP_run (Nat.bits p.1) p.2
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, List.append_assoc]
+  rw [enc_split, enc_split]
+  refine ⟨_, ?_, hr⟩
+  simp [encodeNat]
+  have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+  simp [pairs] at h1
+  omega
+
 /-- `(a, b, r) ↦ (b, a, r)` -/
 def swapP : BP 6 :=
   .seq (.blk (TMC.B.pushC 2 false (TMC.B.pushC 3 false .done))) (.seq (movePairs 0 [2]) (.seq (movePairs 0 [3])
@@ -3283,6 +3585,22 @@ theorem swapR_polyTime : PEqualNP.Library.ComputableInPolyTime
   simp [pairs] at h1 h2
   omega
 
+/-- `swapR_polyTime` with its step bound kept explicit. -/
+theorem swapR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × ℕ × List Bool => encodeNat q.1 ++ encodeNat q.2.1 ++ q.2.2) (fun p => (p.2.1, p.1, p.2.2)) (fun n => 10 * n + 30) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ swapP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 30) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := swapP_run (Nat.bits p.1) (Nat.bits p.2.1) p.2.2
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, List.append_assoc]
+  rw [enc_split, enc_split, enc_split, enc_split]
+  refine ⟨_, ?_, hr⟩
+  simp [encodeNat]
+  have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+  have h2 : (pairs (Nat.bits p.2.1)).length = 2 * (Nat.bits p.2.1).length := length_pairs _
+  simp [pairs] at h1 h2
+  omega
+
 /-- `(a, r) ↦ r` -/
 def dropP : BP 6 := .seq (movePairs 0 []) (.seq (moveTo 0 [2]) (moveTo 2 [1]))
 
@@ -3313,6 +3631,34 @@ theorem dropR_polyTime : PEqualNP.Library.ComputableInPolyTime
   simp [pairs] at h1 ⊢
   omega
 
+/-- `dropR_polyTime` with its step bound kept explicit. -/
+theorem dropR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × List Bool => encodeNat p.1 ++ p.2) (fun r : List Bool => r) (fun p => p.2) (fun n => 10 * n + 20) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ dropP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 20) (fun p => ?_)
+  have h1 := movePairs_run (0 : Fin 6) [] (by simp) (by simp) (Nat.bits p.1) p.2 none
+    (mk (pairs (Nat.bits p.1) ++ false :: p.2) [] [] [] [] []) (by simp [mk])
+  have e1 : (fun k => if k = (0 : Fin 6) then p.2 else if k ∈ ([] : List (Fin 6)) then
+      pairs (Nat.bits p.1).reverse ++ mk (pairs (Nat.bits p.1) ++ false :: p.2) [] [] [] [] [] k
+      else mk (pairs (Nat.bits p.1) ++ false :: p.2) [] [] [] [] [] k) = mk p.2 [] [] [] [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e1] at h1
+  have h2 := moveTo_run (0 : Fin 6) [2] (by simp) (by simp) none (mk p.2 [] [] [] [] [])
+  have e2 : moveToS (0 : Fin 6) [2] (mk p.2 [] [] [] [] []) = mk [] [] p.2.reverse [] [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e2] at h2
+  have h3 := moveTo_run (2 : Fin 6) [1] (by simp) (by simp) none (mk [] [] p.2.reverse [] [] [])
+  have e3 : moveToS (2 : Fin 6) [1] (mk [] [] p.2.reverse [] [] []) = mk [] p.2 [] [] [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e3] at h3
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+  rw [enc_split]
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 h3)⟩
+  simp [mk]
+  have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+  simp [pairs] at h1 ⊢
+  omega
+
 /-- `r ↦ (k, r)` -/
 def pushP (k : ℕ) : BP 6 := .seq (moveTo 0 [2]) (.seq (moveTo 2 [1]) (.blk (pushL 1 (encodeNat k).reverse .done)))
 
@@ -3320,6 +3666,30 @@ theorem pushR_polyTime (k : ℕ) : PEqualNP.Library.ComputableInPolyTime
     (fun r : List Bool => r) (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun r => (k, r)) := by
   refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (pushP k) 0 1 none
     (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 10) (fun r => ?_)
+  have h1 := moveTo_run (0 : Fin 6) [2] (by simp) (by simp) none (mk r [] [] [] [] [])
+  have e1 : moveToS (0 : Fin 6) [2] (mk r [] [] [] [] []) = mk [] [] r.reverse [] [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e1] at h1
+  have h2 := moveTo_run (2 : Fin 6) [1] (by simp) (by simp) none (mk [] [] r.reverse [] [] [])
+  have e2 : moveToS (2 : Fin 6) [1] (mk [] [] r.reverse [] [] []) = mk [] r [] [] [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e2] at h2
+  have h3 := Run.blk (pushL 1 (encodeNat k).reverse .done) (none, mk [] r [] [] [] [])
+  rw [run_pushL] at h3
+  have e3 : Blk.run (Blk.done : BB 6) ((none : Option Bool), Function.update (mk [] r [] [] [] []) 1 ((encodeNat k).reverse.reverse ++ mk [] r [] [] [] [] 1)) =
+      (none, mk [] (encodeNat k ++ r) [] [] [] []) := by
+    simp only [Blk.run]; congr 1; funext j; fin_cases j <;> simp [mk, Function.update_apply]
+  rw [e3] at h3
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 h3)⟩
+  simp [mk]
+  omega
+
+/-- `pushR_polyTime` with its step bound kept explicit. -/
+theorem pushR_time (k : ℕ) : PEqualNP.Library.ComputableInTime
+    (fun r : List Bool => r) (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun r => (k, r)) (fun n => 10 * n + 10) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (pushP k) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 10) (fun r => ?_)
   have h1 := moveTo_run (0 : Fin 6) [2] (by simp) (by simp) none (mk r [] [] [] [] [])
   have e1 : moveToS (0 : Fin 6) [2] (mk r [] [] [] [] []) = mk [] [] r.reverse [] [] [] := by
     funext k; fin_cases k <;> simp [moveToS, mk]
@@ -3417,6 +3787,24 @@ theorem rotR_polyTime : PEqualNP.Library.ComputableInPolyTime
   simp [pairs] at h1 h2 h3
   omega
 
+/-- `rotR_polyTime` with its step bound kept explicit. -/
+theorem rotR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ encodeNat p.2.2.1 ++ p.2.2.2)
+    (fun q : ℕ × ℕ × ℕ × List Bool => encodeNat q.1 ++ encodeNat q.2.1 ++ encodeNat q.2.2.1 ++ q.2.2.2)
+    (fun p => (p.2.1, p.2.2.1, p.1, p.2.2.2)) (fun n => 10 * n + 40) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ rotP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 40) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := rotP_run (Nat.bits p.1) (Nat.bits p.2.1) (Nat.bits p.2.2.1) p.2.2.2
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, List.append_assoc]
+  rw [enc_split, enc_split, enc_split, enc_split, enc_split, enc_split]
+  refine ⟨_, ?_, hr⟩
+  simp [encodeNat]
+  have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+  have h2 : (pairs (Nat.bits p.2.1)).length = 2 * (Nat.bits p.2.1).length := length_pairs _
+  have h3 : (pairs (Nat.bits p.2.2.1)).length = 2 * (Nat.bits p.2.2.1).length := length_pairs _
+  simp [pairs] at h1 h2 h3
+  omega
+
 def overP : BP 6 :=
   (.seq (.blk (TMC.B.pushC 2 false .done : BB 6)) (.seq (movePairs 0 [2]) (.seq (.blk (TMC.B.pushC 3 false (TMC.B.pushC 4 false .done) : BB 6)) (.seq (movePairs 0 [3, 4]) (.seq (moveTo 0 [5]) (.seq (moveTo 5 [1]) (.seq (.blk (TMC.B.pushC 1 false .done : BB 6)) (.seq (movePairs 4 [1]) (.seq (.blk (TMC.B.pushC 1 false .done : BB 6)) (.seq (movePairs 2 [1]) (.seq (.blk (TMC.B.pushC 1 false .done : BB 6)) (movePairs 3 [1]))))))))))))
 
@@ -3484,6 +3872,23 @@ theorem overR_polyTime : PEqualNP.Library.ComputableInPolyTime
     (fun p => (p.2.1, p.1, p.2.1, p.2.2)) := by
   refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ overP 0 1 none
     (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 40) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := overP_run (Nat.bits p.1) (Nat.bits p.2.1) p.2.2
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, List.append_assoc]
+  simp only [enc_split]
+  refine ⟨_, ?_, hr⟩
+  simp [encodeNat]
+  have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+  have h2 : (pairs (Nat.bits p.2.1)).length = 2 * (Nat.bits p.2.1).length := length_pairs _
+  simp [pairs] at h1 h2
+  omega
+
+/-- `overR_polyTime` with its step bound kept explicit. -/
+theorem overR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × ℕ × ℕ × List Bool => encodeNat q.1 ++ encodeNat q.2.1 ++ encodeNat q.2.2.1 ++ q.2.2.2)
+    (fun p => (p.2.1, p.1, p.2.1, p.2.2)) (fun n => 10 * n + 40) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ overP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 40) (fun p => ?_)
   obtain ⟨t, ht, hr⟩ := overP_run (Nat.bits p.1) (Nat.bits p.2.1) p.2.2
   simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, List.append_assoc]
   simp only [enc_split]
@@ -9469,6 +9874,2022 @@ theorem main : ∀ L : Language Bool, (∃ (k q g c : ℕ) (δ : Fin (q + 2) →
 end TMC.SuccMain
 
 #print axioms TMC.SuccMain.main
+end
+
+
+-- ==== PEqualNP.Library.Machines.ComposeTime
+section
+
+/-!
+# Composition with general time bounds
+
+Helper module (proofs only, no statement may use it). The composite machine `comp M1 M2 φ d`
+runs the first machine, moves its output across, then runs the second machine. Here the run
+length is packaged with arbitrary time functions instead of polynomials: the first function runs
+in time `t₁`, its encoded output has length at most `len n`, and the second runs in a monotone
+time `t₂`.
+-/
+
+namespace PEqualNP.Library.Machines
+
+open Turing
+
+/-- Composition with general time bounds: the first function runs in time `t₁`, its encoded
+output has length at most `len n` on inputs of encoded length `n`, the second runs in a monotone
+time `t₂`. -/
+theorem comp_time {α β γ αΓ βΓ γΓ : Type} (ea : α → List αΓ) (eb : β → List βΓ)
+    (ec : γ → List γΓ) (f : α → β) (g : β → γ) (t₁ t₂ len : ℕ → ℕ)
+    (h₁ : PEqualNP.Library.ComputableInTime ea eb f t₁)
+    (h₂ : PEqualNP.Library.ComputableInTime eb ec g t₂)
+    (hmono : Monotone t₂)
+    (hlen : ∀ a, (eb (f a)).length ≤ len (ea a).length) :
+    PEqualNP.Library.ComputableInTime ea ec (fun a => g (f a))
+      (fun n => t₁ n + (2 * len n + 2) + t₂ (len n)) := by
+  classical
+  obtain ⟨c1, hc1⟩ := h₁
+  obtain ⟨c2, hc2⟩ := h₂
+  let φ : c1.tm.Γ c1.tm.k₁ → c2.tm.Γ c2.tm.k₀ :=
+    fun x => c2.inputAlphabet.invFun (c1.outputAlphabet x)
+  let d : Option (c2.tm.Γ c2.tm.k₀) :=
+    if h : Nonempty (c2.tm.Γ c2.tm.k₀) then some (Classical.choice h) else none
+  have hd : d = none → IsEmpty (c2.tm.Γ c2.tm.k₀) := by
+    intro h
+    by_cases hn : Nonempty (c2.tm.Γ c2.tm.k₀)
+    · simp [d, hn] at h
+    · exact not_nonempty_iff.mp hn
+  let T : ℕ → ℕ := fun n => t₁ n + (2 * len n + 2) + t₂ (len n)
+  have key : ∀ a, ∃ n, n ≤ T (ea a).length ∧
+      (flip bind (TM2.step (prog c1.tm c2.tm φ d)))^[n]
+          (some (initList (comp c1.tm c2.tm φ d) (List.map c1.inputAlphabet.invFun (ea a)))) =
+        some (haltList (comp c1.tm c2.tm φ d)
+          (List.map c2.outputAlphabet.invFun (ec (g (f a))))) := by
+    intro a
+    have r1 := c1.outputsFun a
+    have r2 := c2.outputsFun (f a)
+    have hφ : (List.map c1.outputAlphabet.invFun (eb (f a))).map φ =
+        List.map c2.inputAlphabet.invFun (eb (f a)) := by
+      rw [List.map_map]
+      refine List.map_congr_left fun y _ => ?_
+      show c2.inputAlphabet.invFun (c1.outputAlphabet (c1.outputAlphabet.invFun y)) = _
+      exact congrArg _ (c1.outputAlphabet.right_inv y)
+    have h2 : (flip bind (TM2.step c2.tm.m))^[r2.steps]
+        (some (initList c2.tm ((List.map c1.outputAlphabet.invFun (eb (f a))).map φ))) =
+        some (haltList c2.tm (List.map c2.outputAlphabet.invFun (ec (g (f a))))) := by
+      rw [hφ]; exact r2.evals_in_steps
+    obtain ⟨n, hn, -, hrun⟩ := comp_run φ d hd _ _ _ r1.steps r2.steps r1.evals_in_steps h2
+    refine ⟨n, hn.trans ?_, hrun⟩
+    have b1 : r1.steps ≤ t₁ (ea a).length := r1.steps_le_m.trans (hc1 _)
+    have b2 : r2.steps ≤ t₂ (len (ea a).length) :=
+      (r2.steps_le_m.trans (hc2 _)).trans (hmono (hlen a))
+    have b3 := hlen a
+    simp only [T, List.length_map]
+    omega
+  exact ⟨{
+    tm := comp c1.tm c2.tm φ d
+    inputAlphabet := c1.inputAlphabet
+    outputAlphabet := c2.outputAlphabet
+    time := T
+    outputsFun := fun a =>
+      ⟨⟨Classical.choose (key a), (Classical.choose_spec (key a)).2⟩,
+        (Classical.choose_spec (key a)).1⟩ }, fun _ => le_rfl⟩
+
+/-- A polynomial-time function is computable within its polynomial, as a time function. -/
+theorem time_of_polyTime {α β αΓ βΓ : Type} {ea : α → List αΓ} {eb : β → List βΓ} {f : α → β}
+    (h : PEqualNP.Library.ComputableInPolyTime ea eb f) :
+    ∃ p : Polynomial ℕ, PEqualNP.Library.ComputableInTime ea eb f (fun n => p.eval n) := by
+  obtain ⟨c⟩ := h
+  exact ⟨c.time, ⟨{
+    tm := c.tm
+    inputAlphabet := c.inputAlphabet
+    outputAlphabet := c.outputAlphabet
+    time := fun n => c.time.eval n
+    outputsFun := c.outputsFun }, fun _ => le_rfl⟩⟩
+
+/-- The time bound can be weakened. -/
+theorem time_mono {α β αΓ βΓ : Type} {ea : α → List αΓ} {eb : β → List βΓ} {f : α → β}
+    {t t' : ℕ → ℕ} (h : PEqualNP.Library.ComputableInTime ea eb f t) (ht : ∀ n, t n ≤ t' n) :
+    PEqualNP.Library.ComputableInTime ea eb f t' := by
+  obtain ⟨c, hc⟩ := h
+  exact ⟨c, fun n => (hc n).trans (ht n)⟩
+
+end PEqualNP.Library.Machines
+end
+
+
+-- ==== PEqualNP.Defs.TimeAlt
+section
+
+/-!
+# Time classes up to constants, alternation in verifier form, and the fixed-pair link
+
+Definitions for the conditional steps of the evasion chain. Read by the red team as drafts
+(`reviews/attack-defs-2026-11-22.md`, last section) before they were placed here.
+
+* `DTIMEO t`: deterministic time `K * t + K` for some `K` (no linear speedup is proved for the
+  machine model, so classes are read up to constants).
+* `NLIN a`: nondeterministic linear time in verifier form; the witness bound `a * |x|` is carried
+  inside the relation.
+* `Alt j s P`: `j` alternating blocks of length exactly `s`, the leading block existential.
+  `Alt 0` is degenerate: use `j ≥ 1`.
+* `SigmaV j T`: `j` alternations of blocks of length exactly `T |x|`, then a linear-time check.
+* `Constructible T`: monotone, at least the identity, unary pad writable in time `c * T + c`.
+* `HLint c`, `FP3 p q`: the hard link in integer-exponent form and its fixed-pair form at three
+  alternations. These are HYPOTHESES of conditional statements; neither is proved.
+* `rootUp v x`: the ceiling of the `v`-th root of `x`; `Coll u v`: nondeterministic linear time
+  inside deterministic time of order `n^(u/v)`.
+-/
+
+namespace PEqualNP.Library
+
+/-- D1. DTIME up to a constant factor and an additive constant. -/
+def DTIMEO (t : ℕ → ℕ) : Set (Language Bool) :=
+  {L | ∃ K : ℕ, L ∈ DTIME (fun n => K * t n + K)}
+
+/-- D2. Nondeterministic linear time in verifier form. The witness length bound `a * |x|` is
+carried inside the relation (fix F7 of the route's note 210). -/
+def NLIN (a : ℕ) : Set (Language Bool) :=
+  {L | ∃ (R : Set (List Bool × List Bool)) (K : ℕ),
+    DecidableInTime encodePair R (fun l => K * l + K) ∧
+      (∀ x w : List Bool, (x, w) ∈ R → w.length ≤ a * x.length) ∧
+      ∀ x : List Bool, x ∈ L ↔ ∃ w : List Bool, (x, w) ∈ R}
+
+/-- D3. `i` alternating blocks of length exactly `s`, the leading block existential. -/
+def Alt : ℕ → ℕ → (List Bool → Prop) → Prop
+  | 0, _, P => P []
+  | i + 1, s, P => ∃ y : List Bool, y.length = s ∧ ¬ Alt i s (fun w => ¬ P (y ++ w))
+
+/-- D4. Sigma_j time O(T) in verifier form: `j` blocks of length exactly `T |x|`, then a
+linear-time check of the pair (input, all blocks). -/
+def SigmaV (j : ℕ) (T : ℕ → ℕ) : Set (Language Bool) :=
+  {L | ∃ (R : Set (List Bool × List Bool)) (K : ℕ),
+    DecidableInTime encodePair R (fun l => K * l + K) ∧
+      ∀ x : List Bool, x ∈ L ↔ Alt j (T x.length) (fun w => (x, w) ∈ R)}
+
+/-- D5. Time-constructible, monotone, at least linear. -/
+def Constructible (T : ℕ → ℕ) : Prop :=
+  Monotone T ∧ (∀ n, n ≤ T n) ∧ ∃ c : ℕ,
+    ComputableInTime (fun x : List Bool => x) (fun x : List Bool => x)
+      (fun x : List Bool => List.replicate (T x.length) true) (fun n => c * T n + c)
+
+/-- The hard link in integer-exponent form, for one collapse exponent `c`. -/
+def HLint (c : ℕ) : Prop :=
+  ∃ j p q : ℕ, 1 ≤ j ∧ 1 ≤ p ∧ c ^ j * p < q ∧
+    ∀ L ∈ DTIMEO (fun m => 2 ^ (q * m)),
+      ∃ K : ℕ, 1 ≤ K ∧ L ∈ SigmaV j (fun m => K * 2 ^ (p * m) + K)
+
+/-- The fixed-pair link at three alternations, all languages: deterministic time `2^(q m)` up to
+constants is inside three-alternation time `O(2^(p m))`. -/
+def FP3 (p q : ℕ) : Prop :=
+  ∀ L ∈ DTIMEO (fun m => 2 ^ (q * m)),
+    ∃ K : ℕ, 1 ≤ K ∧ L ∈ SigmaV 3 (fun m => K * 2 ^ (p * m) + K)
+
+/-- The least `r` with `x ≤ r ^ v`: the ceiling of the `v`-th root of `x` (for `v ≥ 1`). -/
+noncomputable def rootUp (v x : ℕ) : ℕ := sInf {r : ℕ | x ≤ r ^ v}
+
+/-- The collapse hypothesis at the rational exponent `u / v`: nondeterministic linear time inside
+deterministic time `O(ceil (n^(u/v)))`. -/
+def Coll (u v : ℕ) : Prop :=
+  ∀ a : ℕ, NLIN a ⊆ DTIMEO (fun n => rootUp v (n ^ u))
+
+end PEqualNP.Library
+end
+
+
+-- ==== PEqualNP.Library.Evasion.Plan
+section
+
+/-!
+# Evasion chain, conditional steps: draft definitions and the statements of the pieces
+
+The definitions are in `PEqualNP/Defs/TimeAlt.lean` (read by the red team as drafts first).
+Source: `routes/evasion/notes/156-builder-sketches.md` (definitions D1 to D5, steps C2, C3, C5
+and the small tasks of its section 8) after `00-adversary-builder-sketches.md`.
+Each piece is stated as a `Prop`; each is proved in its own file of this folder.
+-/
+
+namespace PEqualNP.Library
+
+namespace Evasion
+
+/-- An injective pairing into binary strings: the bits of the first string doubled, then
+`false, true`, then the second string. -/
+def enc2 (p : List Bool × List Bool) : List Bool :=
+  (p.1.flatMap fun b => [b, b]) ++ [false, true] ++ p.2
+
+/-- C2. -/
+def StmtC2 : Prop :=
+  P = NP → ∃ d : ℕ, ∀ a : ℕ, NLIN a ⊆ DTIMEO (fun n => n ^ d)
+
+/-- C3. -/
+def StmtC3 : Prop :=
+  ∀ c : ℕ, (∀ a : ℕ, NLIN a ⊆ DTIMEO (fun n => n ^ c)) → 1 ≤ c →
+    ∀ j : ℕ, 1 ≤ j → ∀ T : ℕ → ℕ, Constructible T →
+      SigmaV j T ⊆ DTIMEO (fun n => T n ^ (c ^ j))
+
+/-- C5: the chain's conclusion from the hard link. -/
+def StmtC5 : Prop :=
+  (∀ c : ℕ, 1 ≤ c → HLint c) → P ≠ NP
+
+/-- T2u. -/
+def StmtT2u : Prop :=
+  ∀ V : List Bool × List Bool → Bool,
+    ComputableInPolyTime encodePair Computability.encodeBool V →
+      {z : List Bool | ∃ w : List Bool, w.length ≤ z.length ∧ V (z, w) = true} ∈ NP
+
+/-- T2a. -/
+def StmtT2a : Prop :=
+  ∀ a b : ℕ, ∃ C : ℕ, ComputableInTime (fun x : List Bool => x) (fun x : List Bool => x)
+    (fun x : List Bool => List.replicate (a * x.length + b) true) (fun n => C * n + C)
+
+/-- T2b. -/
+def StmtT2b : Prop :=
+  ∀ (f : List Bool → List Bool) (C d : ℕ) (L L' : Language Bool),
+    ComputableInTime (fun x : List Bool => x) (fun x : List Bool => x) f (fun n => C * n + C) →
+    (∀ x, (f x).length ≤ C * x.length + C) → f ⁻¹' L' = L →
+    L' ∈ DTIMEO (fun n => n ^ d) → 1 ≤ d → L ∈ DTIMEO (fun n => n ^ d)
+
+/-- T3a. -/
+def StmtT3a : Prop :=
+  ∀ (L : Language Bool) (t : ℕ → ℕ), L ∈ DTIME t → Lᶜ ∈ DTIME (fun n => t n + 1)
+
+/-- T3b. -/
+def StmtT3b : Prop :=
+  ∀ b e : ℕ, 1 ≤ e → Constructible (fun n => ((b + 1) * n + 1) ^ e)
+
+/-- T3c. -/
+def StmtT3c : Prop :=
+  Function.Injective enc2 ∧ ∃ C : ℕ,
+    ComputableInTime encodePair (fun x : List Bool => x) enc2 (fun l => C * l + C) ∧
+      ∀ p : List Bool × List Bool, (enc2 p).length ≤ C * (p.1.length + p.2.length) + C
+
+/-- T3d. -/
+def StmtT3d : Prop :=
+  (∀ (s : ℕ) (Q : List Bool → Prop), Alt 1 s Q ↔ ∃ y : List Bool, y.length = s ∧ Q y) ∧
+  (∀ (s : ℕ) (Q : List Bool → Prop), Alt 2 s Q ↔
+    ∃ y1 : List Bool, y1.length = s ∧ ∀ y2 : List Bool, y2.length = s → Q (y1 ++ y2)) ∧
+  (∀ (i s : ℕ) (Q : List Bool → Prop), ¬ Alt (i + 1) s Q ↔
+    ∀ y : List Bool, y.length = s → Alt i s (fun w => ¬ Q (y ++ w)))
+
+/-- T5a. -/
+def StmtT5a : Prop :=
+  ∀ t t' : ℕ → ℕ, (∀ n, t n ≤ t' n) → DTIMEO t ⊆ DTIMEO t'
+
+/-- T5b, the patch lemma. `C0` is fixed before the language. -/
+def StmtT5b : Prop :=
+  ∃ C0 : ℕ, ∀ (L : Language Bool) (s t : ℕ → ℕ) (K : ℕ),
+    L ∈ DTIME (fun n => K * s n + K) →
+    (∃ n0 : ℕ, ∀ n, n0 ≤ n → K * s n + K + 2 * n + C0 ≤ t n) →
+    (∀ n, n + C0 ≤ t n) → L ∈ DTIME t
+
+/-- T5c. -/
+def StmtT5c : Prop :=
+  ∀ r C0 : ℕ, 1 ≤ r → Constructible (fun m => 2 ^ (r * m) + m + C0)
+
+/-- T5d. -/
+def StmtT5d : Prop :=
+  ∀ p' q : ℕ, p' < q → ∀ k : ℕ, ∃ i : ℕ, 2 * k * p' ^ i ≤ q ^ i
+
+/-- T5e. -/
+def StmtT5e : Prop :=
+  ∀ p' q : ℕ, 1 ≤ p' → p' < q →
+    (∀ s : ℕ, 1 ≤ s → DTIMEO (fun m => 2 ^ (q * s * m)) ⊆ DTIMEO (fun m => 2 ^ (p' * s * m))) →
+    ∀ i r : ℕ, 1 ≤ r →
+      DTIMEO (fun m => 2 ^ (q ^ i * r * m)) ⊆ DTIMEO (fun m => 2 ^ (p' ^ i * r * m))
+
+/-- The target: the fixed-pair link refutes the collapse at every exponent `u / v` with
+`(u / v)^3 < q / p`. -/
+def StmtRung : Prop :=
+  ∀ p q u v : ℕ, 1 ≤ p → 1 ≤ v → v ≤ u → p * u ^ 3 < q * v ^ 3 → FP3 p q → Coll u v → False
+
+/-- No collapse of exponential time classes that holds at every scale (a padding form of the
+time hierarchy, from the checked L-lib-088). -/
+def StmtNoScaledCollapse : Prop :=
+  ∀ P Q : ℕ, 1 ≤ P → P < Q →
+    (∀ s : ℕ, 1 ≤ s → DTIMEO (fun m => 2 ^ (Q * s * m)) ⊆ DTIMEO (fun m => 2 ^ (P * s * m))) →
+    False
+
+/-- 3.1 of note 210. -/
+def StmtDtimeoO : Prop :=
+  ∀ (t t' : ℕ → ℕ) (A : ℕ), (∀ n, t n ≤ A * t' n + A) → DTIMEO t ⊆ DTIMEO t'
+
+/-- 3.2 of note 210: the exponential clock with constants. -/
+def StmtCLK : Prop :=
+  ∀ p K : ℕ, 1 ≤ p → 1 ≤ K → Constructible (fun m => K * 2 ^ (p * m) + K)
+
+end Evasion
+
+end PEqualNP.Library
+end
+
+
+-- ==== PEqualNP.Library.Machines.Mul
+section
+
+/-!
+# A machine that multiplies two lengths
+
+Helper module (proofs only, no statement may use it).
+
+Given a pair of strings `(x, w)` on its input stack, the machine writes `|x| * |w|` copies of
+`true` on its output stack. It has five stacks: the input `I`, two counters `A` and `B`, a
+temporary stack `C` and the output `O`.
+
+* Label `split`: empty the input, one symbol on `A` for each symbol of `x`, one symbol on `B` for
+  each symbol of `w`.
+* Label `outer`: pop one symbol of `A`; when `A` is empty go to `clean`.
+* Label `copy`: move `B` to `C`, writing one `true` on the output per symbol.
+* Label `back`: move `C` back to `B`, then return to `outer`.
+* Label `clean`: erase `B`, then halt.
+
+It takes `|x| * (2 * |w| + 3) + |x| + 2 * |w| + 3` steps, which is at most
+`2 * n ^ 2 + 5 * n + 3` for `n = |x| + |w|`.
+-/
+
+namespace PEqualNP.Library.Machines
+
+open Turing
+
+/-- The stacks of the multiplication machine. -/
+inductive MulK
+  | I | A | B | C | O
+  deriving DecidableEq
+
+instance : Fintype MulK :=
+  Fintype.ofList [.I, .A, .B, .C, .O] (fun x => by cases x <;> simp)
+
+/-- The labels of the multiplication machine. -/
+inductive MulL
+  | split | outer | copy | back | clean
+  deriving DecidableEq
+
+instance : Fintype MulL :=
+  Fintype.ofList [.split, .outer, .copy, .back, .clean] (fun x => by cases x <;> simp)
+
+/-- Stack alphabets: the input holds an encoded pair, every other stack holds bits. -/
+@[reducible] def MulΓ : MulK → Type
+  | .I => Bool ⊕ Bool
+  | .A => Bool
+  | .B => Bool
+  | .C => Bool
+  | .O => Bool
+
+/-- The program. -/
+def mulProg : MulL → TM2.Stmt MulΓ MulL (Option Bool)
+  | .split =>
+    .pop .I (fun _ o => o.map Sum.isLeft)
+      (.branch (fun s => s.isSome)
+        (.branch (fun s => s == some true)
+          (.push .A (fun _ => true) (.goto fun _ => .split))
+          (.push .B (fun _ => true) (.goto fun _ => .split)))
+        (.goto fun _ => .outer))
+  | .outer =>
+    .pop .A (fun _ o => o)
+      (.branch (fun s => s.isSome)
+        (.goto fun _ => .copy)
+        (.goto fun _ => .clean))
+  | .copy =>
+    .pop .B (fun _ o => o)
+      (.branch (fun s => s.isSome)
+        (.push .C (fun _ => true) (.push .O (fun _ => true) (.goto fun _ => .copy)))
+        (.goto fun _ => .back))
+  | .back =>
+    .pop .C (fun _ o => o)
+      (.branch (fun s => s.isSome)
+        (.push .B (fun _ => true) (.goto fun _ => .back))
+        (.goto fun _ => .outer))
+  | .clean =>
+    .pop .B (fun _ o => o)
+      (.branch (fun s => s.isSome)
+        (.goto fun _ => .clean)
+        .halt)
+
+/-- The machine. -/
+def mulTM : FinTM2 where
+  K := MulK
+  k₀ := .I
+  k₁ := .O
+  Γ := MulΓ
+  Λ := MulL
+  main := .split
+  σ := Option Bool
+  initialState := none
+  Γk₀Fin := inferInstanceAs (Fintype (Bool ⊕ Bool))
+  m := mulProg
+
+/-- All five stacks. -/
+def mstk (i : List (Bool ⊕ Bool)) (a b c o : List Bool) : ∀ k, List (MulΓ k)
+  | .I => i
+  | .A => a
+  | .B => b
+  | .C => c
+  | .O => o
+
+@[simp] theorem mstk_I (i : List (Bool ⊕ Bool)) (a b c o : List Bool) :
+    mstk i a b c o .I = i := rfl
+@[simp] theorem mstk_A (i : List (Bool ⊕ Bool)) (a b c o : List Bool) :
+    mstk i a b c o .A = a := rfl
+@[simp] theorem mstk_B (i : List (Bool ⊕ Bool)) (a b c o : List Bool) :
+    mstk i a b c o .B = b := rfl
+@[simp] theorem mstk_C (i : List (Bool ⊕ Bool)) (a b c o : List Bool) :
+    mstk i a b c o .C = c := rfl
+@[simp] theorem mstk_O (i : List (Bool ⊕ Bool)) (a b c o : List Bool) :
+    mstk i a b c o .O = o := rfl
+
+@[simp] theorem mstk_set_I (i i' : List (Bool ⊕ Bool)) (a b c o : List Bool) :
+    Function.update (mstk i a b c o) .I i' = mstk i' a b c o := by
+  funext k; cases k <;> simp [mstk]
+@[simp] theorem mstk_set_A (i : List (Bool ⊕ Bool)) (a a' b c o : List Bool) :
+    Function.update (mstk i a b c o) .A a' = mstk i a' b c o := by
+  funext k; cases k <;> simp [mstk]
+@[simp] theorem mstk_set_B (i : List (Bool ⊕ Bool)) (a b b' c o : List Bool) :
+    Function.update (mstk i a b c o) .B b' = mstk i a b' c o := by
+  funext k; cases k <;> simp [mstk]
+@[simp] theorem mstk_set_C (i : List (Bool ⊕ Bool)) (a b c c' o : List Bool) :
+    Function.update (mstk i a b c o) .C c' = mstk i a b c' o := by
+  funext k; cases k <;> simp [mstk]
+@[simp] theorem mstk_set_O (i : List (Bool ⊕ Bool)) (a b c o o' : List Bool) :
+    Function.update (mstk i a b c o) .O o' = mstk i a b c o' := by
+  funext k; cases k <;> simp [mstk]
+
+theorem mstk_start (i : List (Bool ⊕ Bool)) :
+    mstk i [] [] [] [] = Function.update (fun _ => [] : ∀ k, List (MulΓ k)) .I i := by
+  funext k; cases k <;> simp [mstk]
+
+theorem mstk_end (o : List Bool) :
+    mstk [] [] [] [] o = Function.update (fun _ => [] : ∀ k, List (MulΓ k)) .O o := by
+  funext k; cases k <;> simp [mstk]
+
+/-- Configurations of the machine. -/
+abbrev MulCfg : Type := TM2.Cfg MulΓ MulL (Option Bool)
+
+/-- One step of the machine on an optional configuration. -/
+abbrev mulStep : Option MulCfg → Option MulCfg := flip bind (TM2.step mulProg)
+
+/-! ### Single steps -/
+
+theorem split_inl (s : Option Bool) (y : Bool) (i : List (Bool ⊕ Bool)) (a b c o : List Bool) :
+    mulStep (some ⟨some .split, s, mstk (Sum.inl y :: i) a b c o⟩) =
+      some ⟨some .split, some true, mstk i (true :: a) b c o⟩ := by
+  simp [mulStep, flip, TM2.step, mulProg, TM2.stepAux]
+
+theorem split_inr (s : Option Bool) (y : Bool) (i : List (Bool ⊕ Bool)) (a b c o : List Bool) :
+    mulStep (some ⟨some .split, s, mstk (Sum.inr y :: i) a b c o⟩) =
+      some ⟨some .split, some false, mstk i a (true :: b) c o⟩ := by
+  simp [mulStep, flip, TM2.step, mulProg, TM2.stepAux]
+
+theorem split_nil (s : Option Bool) (a b c o : List Bool) :
+    mulStep (some ⟨some .split, s, mstk [] a b c o⟩) =
+      some ⟨some .outer, none, mstk [] a b c o⟩ := by
+  simp [mulStep, flip, TM2.step, mulProg, TM2.stepAux]
+
+theorem outer_cons (s : Option Bool) (y : Bool) (i : List (Bool ⊕ Bool)) (a b c o : List Bool) :
+    mulStep (some ⟨some .outer, s, mstk i (y :: a) b c o⟩) =
+      some ⟨some .copy, some y, mstk i a b c o⟩ := by
+  simp [mulStep, flip, TM2.step, mulProg, TM2.stepAux]
+
+theorem outer_nil (s : Option Bool) (i : List (Bool ⊕ Bool)) (b c o : List Bool) :
+    mulStep (some ⟨some .outer, s, mstk i [] b c o⟩) =
+      some ⟨some .clean, none, mstk i [] b c o⟩ := by
+  simp [mulStep, flip, TM2.step, mulProg, TM2.stepAux]
+
+theorem copy_cons (s : Option Bool) (y : Bool) (i : List (Bool ⊕ Bool)) (a b c o : List Bool) :
+    mulStep (some ⟨some .copy, s, mstk i a (y :: b) c o⟩) =
+      some ⟨some .copy, some y, mstk i a b (true :: c) (true :: o)⟩ := by
+  simp [mulStep, flip, TM2.step, mulProg, TM2.stepAux]
+
+theorem copy_nil (s : Option Bool) (i : List (Bool ⊕ Bool)) (a c o : List Bool) :
+    mulStep (some ⟨some .copy, s, mstk i a [] c o⟩) =
+      some ⟨some .back, none, mstk i a [] c o⟩ := by
+  simp [mulStep, flip, TM2.step, mulProg, TM2.stepAux]
+
+theorem back_cons (s : Option Bool) (y : Bool) (i : List (Bool ⊕ Bool)) (a b c o : List Bool) :
+    mulStep (some ⟨some .back, s, mstk i a b (y :: c) o⟩) =
+      some ⟨some .back, some y, mstk i a (true :: b) c o⟩ := by
+  simp [mulStep, flip, TM2.step, mulProg, TM2.stepAux]
+
+theorem back_nil (s : Option Bool) (i : List (Bool ⊕ Bool)) (a b o : List Bool) :
+    mulStep (some ⟨some .back, s, mstk i a b [] o⟩) =
+      some ⟨some .outer, none, mstk i a b [] o⟩ := by
+  simp [mulStep, flip, TM2.step, mulProg, TM2.stepAux]
+
+theorem clean_cons (s : Option Bool) (y : Bool) (i : List (Bool ⊕ Bool)) (a b c o : List Bool) :
+    mulStep (some ⟨some .clean, s, mstk i a (y :: b) c o⟩) =
+      some ⟨some .clean, some y, mstk i a b c o⟩ := by
+  simp [mulStep, flip, TM2.step, mulProg, TM2.stepAux]
+
+theorem clean_nil (s : Option Bool) (i : List (Bool ⊕ Bool)) (a c o : List Bool) :
+    mulStep (some ⟨some .clean, s, mstk i a [] c o⟩) =
+      some ⟨none, none, mstk i a [] c o⟩ := by
+  simp [mulStep, flip, TM2.step, mulProg, TM2.stepAux]
+
+/-! ### Loops -/
+
+/-- A stack of `n` copies of `true`. -/
+abbrev rep (n : ℕ) : List Bool := List.replicate n true
+
+theorem rep_succ (n : ℕ) : true :: rep n = rep (n + 1) := rfl
+
+theorem splitLoopW (a : List Bool) :
+    ∀ (w : List Bool) (b : ℕ) (s : Option Bool),
+      mulStep^[w.length + 1] (some ⟨some .split, s, mstk (w.map Sum.inr) a (rep b) [] []⟩) =
+        some ⟨some .outer, none, mstk [] a (rep (w.length + b)) [] []⟩ := by
+  intro w
+  induction w with
+  | nil => intro b s; simpa using split_nil s a (rep b) [] []
+  | cons y w ih =>
+    intro b s
+    rw [List.length_cons, Function.iterate_succ_apply, List.map_cons, split_inr, rep_succ, ih]
+    rw [show w.length + (b + 1) = w.length + 1 + b from by omega]
+
+theorem splitLoopX (w : List Bool) :
+    ∀ (x : List Bool) (a : ℕ) (s : Option Bool),
+      mulStep^[x.length + (w.length + 1)]
+          (some ⟨some .split, s, mstk (x.map Sum.inl ++ w.map Sum.inr) (rep a) [] [] []⟩) =
+        some ⟨some .outer, none, mstk [] (rep (x.length + a)) (rep w.length) [] []⟩ := by
+  intro x
+  induction x with
+  | nil =>
+    intro a s
+    simpa using splitLoopW (rep a) w 0 s
+  | cons y x ih =>
+    intro a s
+    rw [List.length_cons, show x.length + 1 + (w.length + 1) = (x.length + (w.length + 1)) + 1
+      from by omega, Function.iterate_succ_apply, List.map_cons, List.cons_append, split_inl,
+      rep_succ, ih]
+    rw [show x.length + (a + 1) = x.length + 1 + a from by omega]
+
+theorem copyLoop (a : List Bool) :
+    ∀ (b c o : ℕ) (s : Option Bool),
+      mulStep^[b + 1] (some ⟨some .copy, s, mstk [] a (rep b) (rep c) (rep o)⟩) =
+        some ⟨some .back, none, mstk [] a [] (rep (b + c)) (rep (b + o))⟩ := by
+  intro b
+  induction b with
+  | zero => intro c o s; simpa using copy_nil s [] a (rep c) (rep o)
+  | succ b ih =>
+    intro c o s
+    rw [Function.iterate_succ_apply, ← rep_succ b, copy_cons, rep_succ, rep_succ, ih]
+    rw [show b + (c + 1) = b + 1 + c from by omega, show b + (o + 1) = b + 1 + o from by omega]
+
+theorem backLoop (a o : List Bool) :
+    ∀ (c b : ℕ) (s : Option Bool),
+      mulStep^[c + 1] (some ⟨some .back, s, mstk [] a (rep b) (rep c) o⟩) =
+        some ⟨some .outer, none, mstk [] a (rep (c + b)) [] o⟩ := by
+  intro c
+  induction c with
+  | zero => intro b s; simpa using back_nil s [] a (rep b) o
+  | succ c ih =>
+    intro b s
+    rw [Function.iterate_succ_apply, ← rep_succ c, back_cons, rep_succ, ih]
+    rw [show c + (b + 1) = c + 1 + b from by omega]
+
+theorem outerLoop (b : ℕ) :
+    ∀ (a o : ℕ) (s : Option Bool),
+      mulStep^[a * (2 * b + 3) + 1] (some ⟨some .outer, s, mstk [] (rep a) (rep b) [] (rep o)⟩) =
+        some ⟨some .clean, none, mstk [] [] (rep b) [] (rep (a * b + o))⟩ := by
+  intro a
+  induction a with
+  | zero => intro o s; simpa using outer_nil s [] (rep b) [] (rep o)
+  | succ a ih =>
+    intro o s
+    rw [show (a + 1) * (2 * b + 3) + 1 = (a * (2 * b + 3) + 1) + ((b + 1) + ((b + 1) + 1))
+      from by ring, Function.iterate_add_apply mulStep (a * (2 * b + 3) + 1),
+      Function.iterate_add_apply mulStep (b + 1) ((b + 1) + 1),
+      Function.iterate_succ_apply mulStep (b + 1), ← rep_succ a, outer_cons]
+    have h1 : mulStep^[b + 1]
+        (some ⟨some .copy, some true, mstk [] (rep a) (rep b) [] (rep o)⟩) =
+        some ⟨some .back, none, mstk [] (rep a) [] (rep b) (rep (b + o))⟩ :=
+      copyLoop (rep a) b 0 o (some true)
+    rw [h1]
+    have h2 : mulStep^[b + 1]
+        (some ⟨some .back, none, mstk [] (rep a) [] (rep b) (rep (b + o))⟩) =
+        some ⟨some .outer, none, mstk [] (rep a) (rep b) [] (rep (b + o))⟩ :=
+      backLoop (rep a) (rep (b + o)) b 0 none
+    rw [h2, ih]
+    rw [show a * b + (b + o) = (a + 1) * b + o from by ring]
+
+theorem cleanLoop (o : List Bool) :
+    ∀ (b : ℕ) (s : Option Bool),
+      mulStep^[b + 1] (some ⟨some .clean, s, mstk [] [] (rep b) [] o⟩) =
+        some ⟨none, none, mstk [] [] [] [] o⟩ := by
+  intro b
+  induction b with
+  | zero => intro s; simpa using clean_nil s [] [] [] o
+  | succ b ih =>
+    intro s
+    rw [Function.iterate_succ_apply, ← rep_succ b, clean_cons, ih]
+
+/-- The number of steps of the machine on the pair `(x, w)`. -/
+def mulSteps (x w : ℕ) : ℕ := (w + 1) + ((x * (2 * w + 3) + 1) + (x + (w + 1)))
+
+theorem mul_run (x w : List Bool) :
+    (flip bind (TM2.step mulProg))^[mulSteps x.length w.length]
+        (some (initList mulTM (x.map Sum.inl ++ w.map Sum.inr))) =
+      some (haltList mulTM (rep (x.length * w.length))) := by
+  refine (congrArg (fun c => (flip bind (TM2.step mulProg))^[mulSteps x.length w.length]
+    (some c)) (initList_eq mulTM _)).trans
+    (Eq.trans ?_ (congrArg some (haltList_eq mulTM _)).symm)
+  show mulStep^[mulSteps x.length w.length]
+    (some (⟨some .split, none, Function.update (fun _ => []) .I
+      (x.map Sum.inl ++ w.map Sum.inr)⟩ : MulCfg)) =
+    some (⟨none, none, Function.update (fun _ => []) .O (rep (x.length * w.length))⟩ : MulCfg)
+  rw [← mstk_start, ← mstk_end, mulSteps, Function.iterate_add_apply mulStep (w.length + 1),
+    Function.iterate_add_apply mulStep (x.length * (2 * w.length + 3) + 1)]
+  have h1 : mulStep^[x.length + (w.length + 1)]
+      (some ⟨some .split, none, mstk (x.map Sum.inl ++ w.map Sum.inr) [] [] [] []⟩) =
+      some ⟨some .outer, none, mstk [] (rep x.length) (rep w.length) [] []⟩ :=
+    splitLoopX w x 0 none
+  rw [h1]
+  have h2 : mulStep^[x.length * (2 * w.length + 3) + 1]
+      (some ⟨some .outer, none, mstk [] (rep x.length) (rep w.length) [] []⟩) =
+      some ⟨some .clean, none, mstk [] [] (rep w.length) [] (rep (x.length * w.length))⟩ :=
+    outerLoop w.length x.length 0 none
+  rw [h2, cleanLoop]
+
+/-- The product of the lengths of a pair of strings, written in unary, is computable in
+quadratic time. -/
+theorem mul_polyTime :
+    Nonempty (Turing.TM2ComputableInPolyTime PEqualNP.Library.encodePair
+      (fun x : List Bool => x)
+      (fun p : List Bool × List Bool => List.replicate (p.1.length * p.2.length) true)) := by
+  exact ⟨{
+    tm := mulTM
+    inputAlphabet := Equiv.refl _
+    outputAlphabet := Equiv.refl _
+    time := Polynomial.C 2 * Polynomial.X ^ 2 + Polynomial.C 5 * Polynomial.X + Polynomial.C 3
+    outputsFun := fun p =>
+      { steps := mulSteps p.1.length p.2.length
+        evals_in_steps := by
+          have hm : ∀ (γ : Type) (l : List γ), List.map (Equiv.refl γ).invFun l = l :=
+            fun γ l => by simp
+          have := mul_run p.1 p.2
+          exact (congrArg (fun l => (flip bind (TM2.step mulProg))^[mulSteps p.1.length
+            p.2.length] (some (initList mulTM l))) (hm _ (encodePair p))).trans
+            (this.trans (congrArg (fun l => some (haltList mulTM l)) (hm Bool _).symm))
+        steps_le_m := by
+          simp only [Polynomial.eval_add, Polynomial.eval_mul, Polynomial.eval_C,
+            Polynomial.eval_X, Polynomial.eval_pow, encodePair, List.length_append,
+            List.length_map, mulSteps]
+          nlinarith [Nat.zero_le (p.1.length * p.1.length),
+            Nat.zero_le (p.2.length * p.2.length), Nat.zero_le (p.1.length * p.2.length)] } }⟩
+
+end PEqualNP.Library.Machines
+end
+
+
+-- ==== PEqualNP.Library.Machines.Clock
+section
+
+/-!
+# A polynomial clock
+
+Helper module (proofs only, no statement may use it).
+
+For every polynomial `p` with natural coefficients, the function sending a string `x` to
+`p (|x|)` copies of `true` is computable in polynomial time, provided every constant function
+on strings is. The proof builds powers by repeated multiplication of lengths, monomials by one
+more multiplication with a constant string, and sums by concatenation.
+-/
+
+namespace PEqualNP.Library.Machines
+
+open PEqualNP.Library
+
+/-- Multiplying the output lengths of two computable functions. -/
+private theorem cpt_mul_bm51 {f g : List Bool → List Bool}
+    (hf : PEqualNP.Library.ComputableInPolyTime (fun x : List Bool => x)
+      (fun x : List Bool => x) f)
+    (hg : PEqualNP.Library.ComputableInPolyTime (fun x : List Bool => x)
+      (fun x : List Bool => x) g) :
+    PEqualNP.Library.ComputableInPolyTime (fun x : List Bool => x) (fun x : List Bool => x)
+      (fun x : List Bool => List.replicate ((f x).length * (g x).length) true) :=
+  cpt_comp (cpt_pair hf hg) mul_polyTime
+
+/-- The clock for a power of the input length. -/
+private theorem pow_polyTime_bm51
+    (hconst : ∀ l : List Bool, PEqualNP.Library.ComputableInPolyTime
+      (fun x : List Bool => x) (fun x : List Bool => x) (fun _ : List Bool => l))
+    (n : ℕ) :
+    PEqualNP.Library.ComputableInPolyTime (fun x : List Bool => x) (fun x : List Bool => x)
+      (fun x : List Bool => List.replicate (x.length ^ n) true) := by
+  induction n with
+  | zero => simpa using hconst [true]
+  | succ n ih =>
+    have h := cpt_mul_bm51 cpt_id ih
+    have e : (fun x : List Bool =>
+        List.replicate (x.length * (List.replicate (x.length ^ n) true).length) true) =
+        (fun x : List Bool => List.replicate (x.length ^ (n + 1)) true) := by
+      funext x
+      rw [List.length_replicate, pow_succ, Nat.mul_comm]
+    rw [← e]
+    exact h
+
+/-- The clock: `p (|x|)` copies of `true`, for a polynomial `p`. -/
+theorem clock_polyTime
+    (hconst : ∀ l : List Bool, PEqualNP.Library.ComputableInPolyTime
+      (fun x : List Bool => x) (fun x : List Bool => x) (fun _ : List Bool => l))
+    (p : Polynomial ℕ) :
+    PEqualNP.Library.ComputableInPolyTime (fun x : List Bool => x) (fun x : List Bool => x)
+      (fun x : List Bool => List.replicate (p.eval x.length) true) := by
+  induction p using Polynomial.induction_on' with
+  | add p q hp hq =>
+    have h := cpt_comp (cpt_pair hp hq) cpt_append
+    have e : (fun x : List Bool => List.replicate (p.eval x.length) true ++
+        List.replicate (q.eval x.length) true) =
+        (fun x : List Bool => List.replicate ((p + q).eval x.length) true) := by
+      funext x
+      rw [Polynomial.eval_add, List.replicate_add]
+    rw [← e]
+    exact h
+  | monomial n a =>
+    have h := cpt_mul_bm51 (hconst (List.replicate a true)) (pow_polyTime_bm51 hconst n)
+    have e : (fun x : List Bool => List.replicate ((List.replicate a true).length *
+        (List.replicate (x.length ^ n) true).length) true) =
+        (fun x : List Bool =>
+          List.replicate ((Polynomial.monomial n a).eval x.length) true) := by
+      funext x
+      rw [List.length_replicate, List.length_replicate, Polynomial.eval_monomial]
+    rw [← e]
+    exact h
+
+end PEqualNP.Library.Machines
+end
+
+
+-- ==== PEqualNP.Library.Machines.ConstList
+section
+
+/-!
+# A machine that erases its input and writes a fixed string
+
+Helper module (proofs only, no statement may use it). One stack of bits, used for both input and
+output. The single labelled statement pops one symbol; if there was one it loops, otherwise it
+pushes the whole fixed string (last symbol first) and halts. On an input of length `n` it halts
+after `n + 1` steps.
+-/
+
+namespace PEqualNP.Library.Machines
+
+open Turing
+
+/-- Push the symbols of a list one after the other, then halt. -/
+def pushList : List Bool → TM2.Stmt (fun _ : Unit => Bool) Unit Bool
+  | [] => .halt
+  | a :: l => .push () (fun _ => a) (pushList l)
+
+/-- The program: erase the input, then write `l`. -/
+def constListProg (l : List Bool) : Unit → TM2.Stmt (fun _ : Unit => Bool) Unit Bool :=
+  fun _ => .pop () (fun _ o => o.isSome)
+    (.branch (fun s => s)
+      (.load (fun _ => false) (.goto fun _ => ()))
+      (pushList l.reverse))
+
+/-- The machine. -/
+def constList (l : List Bool) : FinTM2 where
+  K := Unit
+  k₀ := ()
+  k₁ := ()
+  Γ _ := Bool
+  Λ := Unit
+  main := ()
+  σ := Bool
+  initialState := false
+  m := constListProg l
+
+/-- Configurations of the machine. -/
+abbrev CLCfg : Type := TM2.Cfg (fun _ : Unit => Bool) Unit Bool
+
+theorem update_unit (S T : List Bool) :
+    Function.update (fun _ : Unit => S) () T = fun _ => T := by
+  funext k
+  simp
+
+theorem pushList_stepAux (l : List Bool) (v : Bool) (S : List Bool) :
+    TM2.stepAux (pushList l) v (fun _ : Unit => S) =
+      (⟨none, v, fun _ => l.reverse ++ S⟩ : CLCfg) := by
+  induction l generalizing S with
+  | nil => rfl
+  | cons a l ih =>
+    simp only [pushList, TM2.stepAux]
+    rw [update_unit, ih]
+    simp
+
+theorem constList_cons (l : List Bool) (x : Bool) (a : List Bool) :
+    TM2.step (constListProg l) (⟨some (), false, fun _ => x :: a⟩ : CLCfg) =
+      some ⟨some (), false, fun _ => a⟩ := by
+  simp only [TM2.step, constListProg, TM2.stepAux]
+  rw [update_unit]
+  simp
+
+theorem constList_nil (l : List Bool) :
+    TM2.step (constListProg l) (⟨some (), false, fun _ => []⟩ : CLCfg) =
+      some ⟨none, false, fun _ => l⟩ := by
+  simp only [TM2.step, constListProg, TM2.stepAux]
+  rw [update_unit]
+  simp only [List.head?_nil, Option.isSome_none, Bool.cond_false, List.tail_nil]
+  rw [pushList_stepAux]
+  simp
+
+theorem constList_loop (l : List Bool) (a : List Bool) :
+    (flip bind (TM2.step (constListProg l)))^[a.length + 1]
+        (some (⟨some (), false, fun _ => a⟩ : CLCfg)) =
+      some ⟨none, false, fun _ => l⟩ := by
+  induction a with
+  | nil => exact constList_nil l
+  | cons x a ih =>
+    rw [List.length_cons, Function.iterate_succ_apply]
+    have e : flip bind (TM2.step (constListProg l))
+        (some (⟨some (), false, fun _ => x :: a⟩ : CLCfg)) =
+        some ⟨some (), false, fun _ => a⟩ := constList_cons l x a
+    rw [e, ih]
+
+theorem constList_run (l : List Bool) (a : List Bool) :
+    (flip bind (TM2.step (constListProg l)))^[a.length + 1]
+        (some (initList (constList l) a)) = some (haltList (constList l) l) := by
+  refine (congrArg (fun c => (flip bind (TM2.step (constListProg l)))^[a.length + 1]
+    (some c)) (initList_eq (constList l) a)).trans
+    (Eq.trans ?_ (congrArg some (haltList_eq (constList l) l)).symm)
+  show (flip bind (TM2.step (constListProg l)))^[a.length + 1]
+    (some (⟨some (), false, Function.update (fun _ => []) () a⟩ : CLCfg)) =
+    some (⟨none, false, Function.update (fun _ => []) () l⟩ : CLCfg)
+  rw [update_unit, update_unit]
+  exact constList_loop l a
+
+/-- The constant function to a fixed binary string is computable in `n + 1` steps. -/
+theorem constList_polyTime (l : List Bool) :
+    Nonempty (Turing.TM2ComputableInPolyTime (fun x : List Bool => x)
+      (fun x : List Bool => x) (fun _ : List Bool => l)) :=
+  ⟨{
+    tm := constList l
+    inputAlphabet := Equiv.refl _
+    outputAlphabet := Equiv.refl _
+    time := Polynomial.X + 1
+    outputsFun := fun a =>
+      { steps := a.length + 1
+        evals_in_steps := by
+          have hm : ∀ l : List Bool, List.map (Equiv.refl Bool).invFun l = l := fun l => by simp
+          exact (congrArg (fun x => (flip bind (TM2.step (constListProg l)))^[a.length + 1]
+            (some (initList (constList l) x))) (hm a)).trans
+            ((constList_run l a).trans
+              (congrArg (fun x => some (haltList (constList l) x)) (hm l).symm))
+        steps_le_m := by simp } }⟩
+
+end PEqualNP.Library.Machines
+end
+
+
+-- ==== PEqualNP.Library.Helpers.ExpDoubling
+section
+
+/-!
+# A machine that writes `2 ^ |x|` ones
+
+Helper module (proofs only, no statement may use it).
+
+Three stacks of bits: the input `I`, a temporary stack `B` and the output `O`.
+
+* Label `start`: push one `true` on the output.
+* Label `outer`: pop one symbol of the input; when the input is empty, halt.
+* Label `dbl`: move the output to `B`, two symbols for each one.
+* Label `back`: move `B` back to the output, then return to `outer`.
+
+On an input of length `m` it takes `3 * 2 ^ m + 3 * m - 1` steps.
+-/
+
+namespace PEqualNP.Library.Helpers
+
+open Turing PEqualNP.Library.Machines
+
+/-- The stacks of the doubling machine. -/
+inductive DblK
+  | I | B | O
+  deriving DecidableEq
+
+instance : Fintype DblK :=
+  Fintype.ofList [.I, .B, .O] (fun x => by cases x <;> simp)
+
+/-- The labels of the doubling machine. -/
+inductive DblL
+  | start | outer | dbl | back
+  deriving DecidableEq
+
+instance : Fintype DblL :=
+  Fintype.ofList [.start, .outer, .dbl, .back] (fun x => by cases x <;> simp)
+
+/-- Stack alphabets: all bits. -/
+@[reducible] def DblΓ : DblK → Type := fun _ => Bool
+
+/-- The program. -/
+def dblProg : DblL → TM2.Stmt DblΓ DblL (Option Bool)
+  | .start => .push .O (fun _ => true) (.goto fun _ => .outer)
+  | .outer =>
+    .pop .I (fun _ o => o)
+      (.branch (fun s => s.isSome)
+        (.goto fun _ => .dbl)
+        .halt)
+  | .dbl =>
+    .pop .O (fun _ o => o)
+      (.branch (fun s => s.isSome)
+        (.push .B (fun _ => true) (.push .B (fun _ => true) (.goto fun _ => .dbl)))
+        (.goto fun _ => .back))
+  | .back =>
+    .pop .B (fun _ o => o)
+      (.branch (fun s => s.isSome)
+        (.push .O (fun _ => true) (.goto fun _ => .back))
+        (.goto fun _ => .outer))
+
+/-- The machine. -/
+def dblTM : FinTM2 where
+  K := DblK
+  k₀ := .I
+  k₁ := .O
+  Γ := DblΓ
+  Λ := DblL
+  main := .start
+  σ := Option Bool
+  initialState := none
+  Γk₀Fin := inferInstanceAs (Fintype Bool)
+  m := dblProg
+
+/-- All three stacks. -/
+def dstk (i b o : List Bool) : ∀ k, List (DblΓ k)
+  | .I => i
+  | .B => b
+  | .O => o
+
+@[simp] theorem dstk_set_I (i i' b o : List Bool) :
+    Function.update (dstk i b o) .I i' = dstk i' b o := by
+  funext k; cases k <;> simp [dstk]
+@[simp] theorem dstk_set_B (i b b' o : List Bool) :
+    Function.update (dstk i b o) .B b' = dstk i b' o := by
+  funext k; cases k <;> simp [dstk]
+@[simp] theorem dstk_set_O (i b o o' : List Bool) :
+    Function.update (dstk i b o) .O o' = dstk i b o' := by
+  funext k; cases k <;> simp [dstk]
+
+theorem dstk_start (i : List Bool) :
+    dstk i [] [] = Function.update (fun _ => [] : ∀ k, List (DblΓ k)) .I i := by
+  funext k; cases k <;> simp [dstk]
+
+theorem dstk_end (o : List Bool) :
+    dstk [] [] o = Function.update (fun _ => [] : ∀ k, List (DblΓ k)) .O o := by
+  funext k; cases k <;> simp [dstk]
+
+/-- Configurations of the machine. -/
+abbrev DblCfg : Type := TM2.Cfg DblΓ DblL (Option Bool)
+
+/-- One step of the machine on an optional configuration. -/
+abbrev dblStep : Option DblCfg → Option DblCfg := flip bind (TM2.step dblProg)
+
+/-! ### Single steps -/
+
+theorem d_start (s : Option Bool) (i b o : List Bool) :
+    dblStep (some ⟨some .start, s, dstk i b o⟩) =
+      some ⟨some .outer, s, dstk i b (true :: o)⟩ := by
+  simp [dblStep, flip, TM2.step, dblProg, TM2.stepAux, dstk]
+
+theorem d_outer_cons (s : Option Bool) (y : Bool) (i b o : List Bool) :
+    dblStep (some ⟨some .outer, s, dstk (y :: i) b o⟩) =
+      some ⟨some .dbl, some y, dstk i b o⟩ := by
+  simp [dblStep, flip, TM2.step, dblProg, TM2.stepAux, dstk]
+
+theorem d_outer_nil (s : Option Bool) (b o : List Bool) :
+    dblStep (some ⟨some .outer, s, dstk [] b o⟩) =
+      some ⟨none, none, dstk [] b o⟩ := by
+  simp [dblStep, flip, TM2.step, dblProg, TM2.stepAux, dstk]
+
+theorem d_dbl_cons (s : Option Bool) (y : Bool) (i b o : List Bool) :
+    dblStep (some ⟨some .dbl, s, dstk i b (y :: o)⟩) =
+      some ⟨some .dbl, some y, dstk i (true :: true :: b) o⟩ := by
+  simp [dblStep, flip, TM2.step, dblProg, TM2.stepAux, dstk]
+
+theorem d_dbl_nil (s : Option Bool) (i b : List Bool) :
+    dblStep (some ⟨some .dbl, s, dstk i b []⟩) =
+      some ⟨some .back, none, dstk i b []⟩ := by
+  simp [dblStep, flip, TM2.step, dblProg, TM2.stepAux, dstk]
+
+theorem d_back_cons (s : Option Bool) (y : Bool) (i b o : List Bool) :
+    dblStep (some ⟨some .back, s, dstk i (y :: b) o⟩) =
+      some ⟨some .back, some y, dstk i b (true :: o)⟩ := by
+  simp [dblStep, flip, TM2.step, dblProg, TM2.stepAux, dstk]
+
+theorem d_back_nil (s : Option Bool) (i o : List Bool) :
+    dblStep (some ⟨some .back, s, dstk i [] o⟩) =
+      some ⟨some .outer, none, dstk i [] o⟩ := by
+  simp [dblStep, flip, TM2.step, dblProg, TM2.stepAux, dstk]
+
+/-! ### Loops -/
+
+/-- A stack of `n` copies of `true`. -/
+abbrev drep (n : ℕ) : List Bool := List.replicate n true
+
+theorem drep_succ (n : ℕ) : true :: drep n = drep (n + 1) := rfl
+
+theorem dblLoop (i : List Bool) :
+    ∀ (L b : ℕ) (s : Option Bool),
+      dblStep^[L + 1] (some ⟨some .dbl, s, dstk i (drep b) (drep L)⟩) =
+        some ⟨some .back, none, dstk i (drep (2 * L + b)) []⟩ := by
+  intro L
+  induction L with
+  | zero => intro b s; simpa using d_dbl_nil s i (drep b)
+  | succ L ih =>
+    intro b s
+    rw [Function.iterate_succ_apply, ← drep_succ L, d_dbl_cons, drep_succ, drep_succ, ih]
+    rw [show 2 * L + (b + 1 + 1) = 2 * (L + 1) + b from by omega]
+
+theorem backLoop (i : List Bool) :
+    ∀ (c o : ℕ) (s : Option Bool),
+      dblStep^[c + 1] (some ⟨some .back, s, dstk i (drep c) (drep o)⟩) =
+        some ⟨some .outer, none, dstk i [] (drep (c + o))⟩ := by
+  intro c
+  induction c with
+  | zero => intro o s; simpa using d_back_nil s i (drep o)
+  | succ c ih =>
+    intro o s
+    rw [Function.iterate_succ_apply, ← drep_succ c, d_back_cons, drep_succ, ih]
+    rw [show c + (o + 1) = c + 1 + o from by omega]
+
+/-- Steps of the outer loop on `m` remaining input symbols and `L` output symbols. -/
+def osteps : ℕ → ℕ → ℕ
+  | 0, _ => 1
+  | m + 1, L => osteps m (2 * L) + ((2 * L + 1) + ((L + 1) + 1))
+
+theorem osteps_eq : ∀ m L, osteps m L + 3 * L = 3 * 2 ^ m * L + 3 * m + 1 := by
+  intro m
+  induction m with
+  | zero => intro L; simp [osteps]; ring
+  | succ m ih =>
+    intro L
+    have h := ih (2 * L)
+    simp only [osteps]
+    rw [pow_succ]
+    nlinarith [h]
+
+theorem outerLoop : ∀ (i : List Bool) (L : ℕ) (s : Option Bool),
+    dblStep^[osteps i.length L] (some ⟨some .outer, s, dstk i [] (drep L)⟩) =
+      some ⟨none, none, dstk [] [] (drep (2 ^ i.length * L))⟩ := by
+  intro i
+  induction i with
+  | nil => intro L s; simpa [osteps] using d_outer_nil s [] (drep L)
+  | cons y i ih =>
+    intro L s
+    rw [List.length_cons, osteps, Function.iterate_add_apply,
+      Function.iterate_add_apply dblStep (2 * L + 1),
+      Function.iterate_succ_apply dblStep (L + 1), d_outer_cons]
+    have h1 : dblStep^[L + 1] (some ⟨some .dbl, some y, dstk i (drep 0) (drep L)⟩) =
+        some ⟨some .back, none, dstk i (drep (2 * L + 0)) []⟩ := dblLoop i L 0 (some y)
+    simp only [drep, List.replicate_zero, Nat.add_zero] at h1
+    rw [h1]
+    have h2 : dblStep^[2 * L + 1]
+        (some ⟨some .back, none, dstk i (drep (2 * L)) (drep 0)⟩) =
+        some ⟨some .outer, none, dstk i [] (drep (2 * L + 0))⟩ := backLoop i (2 * L) 0 none
+    simp only [drep, List.replicate_zero, Nat.add_zero] at h2
+    rw [h2]
+    have h3 := ih (2 * L) none
+    simp only [drep] at h3
+    rw [show 2 ^ (i.length + 1) * L = 2 ^ i.length * (2 * L) by ring]
+    exact h3
+
+theorem dbl_run (x : List Bool) :
+    (flip bind (TM2.step dblProg))^[osteps x.length 1 + 1]
+        (some (initList dblTM x)) =
+      some (haltList dblTM (drep (2 ^ x.length))) := by
+  refine (congrArg (fun c => (flip bind (TM2.step dblProg))^[osteps x.length 1 + 1]
+    (some c)) (initList_eq dblTM _)).trans
+    (Eq.trans ?_ (congrArg some (haltList_eq dblTM _)).symm)
+  show dblStep^[osteps x.length 1 + 1]
+    (some (⟨some .start, none, Function.update (fun _ => []) .I x⟩ : DblCfg)) =
+    some (⟨none, none, Function.update (fun _ => []) .O (drep (2 ^ x.length))⟩ : DblCfg)
+  rw [← dstk_start, ← dstk_end, Function.iterate_succ_apply, d_start]
+  have h := outerLoop x 1 none
+  simp only [Nat.mul_one] at h
+  exact h
+
+/-- The time bound of the doubling machine. -/
+def dblTime (m : ℕ) : ℕ := 3 * 2 ^ m + 3 * m
+
+theorem dblTime_mono : Monotone dblTime := by
+  intro a b h
+  unfold dblTime
+  have := Nat.pow_le_pow_right (show 0 < 2 by norm_num) h
+  omega
+
+/-- The function `x ↦ 2 ^ |x|` ones is computable within `3 * 2 ^ n + 3 * n` steps. -/
+theorem dbl_time :
+    PEqualNP.Library.ComputableInTime (fun x : List Bool => x) (fun x : List Bool => x)
+      (fun x : List Bool => List.replicate (2 ^ x.length) true) dblTime := by
+  refine ⟨{
+    tm := dblTM
+    inputAlphabet := Equiv.refl _
+    outputAlphabet := Equiv.refl _
+    time := dblTime
+    outputsFun := fun x =>
+      { steps := osteps x.length 1 + 1
+        evals_in_steps := by
+          have hm : ∀ l : List Bool, List.map (Equiv.refl Bool).invFun l = l :=
+            fun l => by simp
+          have := dbl_run x
+          exact (congrArg (fun l => (flip bind (TM2.step dblProg))^[osteps x.length 1 + 1]
+            (some (initList dblTM l))) (hm x)).trans
+            (this.trans (congrArg (fun l => some (haltList dblTM l)) (hm _).symm))
+        steps_le_m := by
+          have := osteps_eq x.length 1
+          simp only [dblTime]
+          omega } }, fun _ => le_rfl⟩
+
+end PEqualNP.Library.Helpers
+end
+
+
+-- ==== PEqualNP.Library.Helpers.PolyExp
+section
+
+/-!
+# Helper module (proofs only): polynomial bounds below an exponential
+
+This is a helper module: it contains only auxiliary lemmas used in proofs of library lemmas,
+and no definitions.
+
+* `polynomial_le_pow_add`: every polynomial with natural coefficients is below `n ^ k + k`
+  for some `k`.
+* `polynomial_le_two_pow_pow_add`: hence below `2 ^ (n ^ k) + k` for some `k`.
+-/
+
+namespace PEqualNP.Library.Helpers
+
+/-- Every polynomial with natural coefficients is below `n ^ k + k` for some `k`. -/
+theorem polynomial_le_pow_add (p : Polynomial ℕ) :
+    ∃ k : ℕ, ∀ n : ℕ, Polynomial.eval n p ≤ n ^ k + k := by
+  have small : ∀ (n e : ℕ), n < 2 → n ^ e ≤ 1 := fun n e hn => by
+    have := Nat.pow_le_pow_left (show n ≤ 1 by omega) e
+    rwa [Nat.one_pow] at this
+  induction p using Polynomial.induction_on' with
+  | add p q hp hq =>
+    obtain ⟨a, ha⟩ := hp
+    obtain ⟨b, hb⟩ := hq
+    refine ⟨a + b + 2, fun n => ?_⟩
+    rw [Polynomial.eval_add]
+    have h1 := ha n
+    have h2 := hb n
+    rcases Nat.lt_or_ge n 2 with hn | hn
+    · have e1 := small n a hn
+      have e2 := small n b hn
+      omega
+    · have pa : n ^ a ≤ n ^ (a + b) := Nat.pow_le_pow_right (by omega) (by omega)
+      have pb : n ^ b ≤ n ^ (a + b) := Nat.pow_le_pow_right (by omega) (by omega)
+      have ps : n ^ (a + b + 1) = n ^ (a + b) * n := Nat.pow_succ ..
+      have pt : n ^ (a + b + 1) ≤ n ^ (a + b + 2) := Nat.pow_le_pow_right (by omega) (by omega)
+      have : 2 * n ^ (a + b) ≤ n ^ (a + b) * n := by
+        rw [Nat.mul_comm]; exact Nat.mul_le_mul_left _ hn
+      omega
+  | monomial d c =>
+    refine ⟨d + c, fun n => ?_⟩
+    rw [Polynomial.eval_monomial]
+    rcases Nat.lt_or_ge n 2 with hn | hn
+    · have e1 := small n d hn
+      calc c * n ^ d ≤ c * 1 := Nat.mul_le_mul_left _ e1
+        _ ≤ n ^ (d + c) + (d + c) := by omega
+    · have hc : c ≤ n ^ c := (Nat.lt_pow_self (by omega)).le
+      calc c * n ^ d ≤ n ^ c * n ^ d := Nat.mul_le_mul_right _ hc
+        _ = n ^ (d + c) := by rw [Nat.add_comm, Nat.pow_add]
+        _ ≤ n ^ (d + c) + (d + c) := Nat.le_add_right _ _
+
+/-- Every polynomial with natural coefficients is below `2 ^ (n ^ k) + k` for some `k`. -/
+theorem polynomial_le_two_pow_pow_add (p : Polynomial ℕ) :
+    ∃ k : ℕ, ∀ n : ℕ, Polynomial.eval n p ≤ 2 ^ (n ^ k) + k := by
+  obtain ⟨k, hk⟩ := polynomial_le_pow_add p
+  exact ⟨k, fun n => (hk n).trans (Nat.add_le_add_right Nat.lt_two_pow_self.le k)⟩
+
+end PEqualNP.Library.Helpers
+end
+
+
+-- ==== PEqualNP.Library.Helpers.PolyBelowExp
+section
+
+/-!
+# A polynomial is below `2 ^ (n ^ k)` up to constants, for `k ≥ 1`
+
+Helper module (proofs only, no statement may use it).
+-/
+
+namespace PEqualNP.Library.Helpers
+
+open Filter Topology
+
+/-- A power of `n` is below `2 ^ n` plus a constant. -/
+theorem pow_le_two_pow_add_const (d : ℕ) : ∃ C : ℕ, ∀ n : ℕ, n ^ d ≤ 2 ^ n + C := by
+  have h := tendsto_pow_const_div_const_pow_of_one_lt d (by norm_num : (1 : ℝ) < 2)
+  have hev := h.eventually (ge_mem_nhds (by norm_num : (0 : ℝ) < 1))
+  obtain ⟨N, hN⟩ := Filter.eventually_atTop.mp hev
+  refine ⟨N ^ d, fun n => ?_⟩
+  rcases Nat.lt_or_ge n N with hn | hn
+  · exact (Nat.pow_le_pow_left hn.le d).trans (Nat.le_add_left _ _)
+  · have h1 := hN n hn
+    have hpos : (0 : ℝ) < 2 ^ n := by positivity
+    rw [div_le_one hpos] at h1
+    have h2 : n ^ d ≤ 2 ^ n := by exact_mod_cast h1
+    exact h2.trans (Nat.le_add_right _ _)
+
+/-- A polynomial with natural coefficients is below `2 ^ (n ^ k)` plus a constant, `k ≥ 1`. -/
+theorem polynomial_le_two_pow_pow_add_const (p : Polynomial ℕ) (k : ℕ) (hk : 1 ≤ k) :
+    ∃ C : ℕ, ∀ n : ℕ, p.eval n ≤ 2 ^ (n ^ k) + C := by
+  obtain ⟨d, hd⟩ := polynomial_le_pow_add p
+  obtain ⟨C, hC⟩ := pow_le_two_pow_add_const d
+  refine ⟨C + d, fun n => ?_⟩
+  have h1 := hd n
+  have h2 := hC n
+  have h3 : 2 ^ n ≤ 2 ^ (n ^ k) :=
+    Nat.pow_le_pow_right (by norm_num) (Nat.le_self_pow (by omega) n)
+  omega
+
+end PEqualNP.Library.Helpers
+end
+
+
+-- ==== PEqualNP.Library.L083
+section
+
+/-- For `k ≥ 1`, `2 ^ (|x| ^ k)` ones can be written within `c * 2 ^ (n ^ k) + c` steps. -/
+theorem PEqualNP.Library.L083 : ∀ k : ℕ, 1 ≤ k → ∃ c : ℕ, PEqualNP.Library.ComputableInTime (fun x : List Bool => x) (fun x : List Bool => x) (fun x : List Bool => List.replicate (2 ^ (x.length ^ k)) true) (fun n : ℕ => c * 2 ^ (n ^ k) + c) := by
+  intro k hk
+  have h1 := PEqualNP.Library.Machines.clock_polyTime
+    PEqualNP.Library.Machines.constList_polyTime (Polynomial.X ^ k)
+  obtain ⟨p, hp⟩ := PEqualNP.Library.Machines.time_of_polyTime h1
+  obtain ⟨C, hC⟩ := PEqualNP.Library.Helpers.polynomial_le_two_pow_pow_add_const p k hk
+  have h := PEqualNP.Library.Machines.comp_time (fun x : List Bool => x)
+    (fun x : List Bool => x) (fun x : List Bool => x)
+    (fun x : List Bool => List.replicate ((Polynomial.X ^ k : Polynomial ℕ).eval x.length) true)
+    (fun x : List Bool => List.replicate (2 ^ x.length) true)
+    (fun n => p.eval n) PEqualNP.Library.Helpers.dblTime (fun n => n ^ k)
+    hp PEqualNP.Library.Helpers.dbl_time PEqualNP.Library.Helpers.dblTime_mono
+    (fun a => by simp)
+  simp only [List.length_replicate, Polynomial.eval_pow, Polynomial.eval_X] at h
+  refine ⟨C + 10, PEqualNP.Library.Machines.time_mono h fun n => ?_⟩
+  have e1 := hC n
+  have e2 : n ^ k < 2 ^ (n ^ k) := Nat.lt_two_pow_self
+  have e3 : (C + 10) * 2 ^ n ^ k = C * 2 ^ n ^ k + 10 * 2 ^ n ^ k := by ring
+  simp only [PEqualNP.Library.Helpers.dblTime]
+  rw [e3]
+  generalize C * 2 ^ n ^ k = D
+  generalize 2 ^ n ^ k = E at *
+  generalize n ^ k = N at *
+  omega
+end
+
+
+-- ==== PEqualNP.Library.Machines.SquareClock
+section
+
+/-!
+# The quadratic clock
+
+Helper module (proofs only, no statement may use it). The duplication machine and the unary
+multiplication machine are repackaged with explicit time functions and composed, so that
+`x ↦ replicate (x.length ^ 2) true` is computed within an explicit quadratic time.
+-/
+
+namespace PEqualNP.Library.Machines
+
+open Turing
+
+/-- Duplicating a string takes `4 * n + 4` steps. -/
+theorem dup_time :
+    PEqualNP.Library.ComputableInTime (fun x : List Bool => x) PEqualNP.Library.encodePair
+      (fun x : List Bool => (x, x)) (fun n : ℕ => 4 * n + 4) := by
+  let φ₁ : Bool → Option (Bool ⊕ Bool) := fun b => some (Sum.inl b)
+  let φ₂ : Bool → Option (Bool ⊕ Bool) := fun b => some (Sum.inr b)
+  let d : Option (Bool ⊕ Bool) := some (Sum.inl true)
+  have hd : ∀ φ : Bool → Option (Bool ⊕ Bool), d = none → ∀ x, φ x = none :=
+    fun φ h => by simp [d] at h
+  have hid : ∀ x : List Bool, PEqualNP.Library.encodePair (x, x) =
+      x.filterMap φ₁ ++ x.filterMap φ₂ := by
+    intro x
+    have h1 : x.filterMap φ₁ = x.map Sum.inl := by
+      simp [φ₁]
+    have h2 : x.filterMap φ₂ = x.map Sum.inr := by
+      simp [φ₂]
+    rw [h1, h2]; rfl
+  exact ⟨{
+    tm := tp φ₁ φ₂ d
+    inputAlphabet := Equiv.refl _
+    outputAlphabet := Equiv.refl _
+    time := fun n => 4 * n + 4
+    outputsFun := fun a =>
+      { steps := a.length + 1 + (a.length + 1) + (a.length + 1) + (a.length + 1)
+        evals_in_steps := by
+          have hm : ∀ (γ : Type) (l : List γ), List.map (Equiv.refl γ).invFun l = l :=
+            fun γ l => by simp
+          have := tp_run φ₁ φ₂ d (hd φ₁) (hd φ₂) a
+          exact (congrArg (fun l => (flip bind (TM2.step (tpProg φ₁ φ₂ d)))^[a.length + 1 +
+            (a.length + 1) + (a.length + 1) + (a.length + 1)]
+            (some (initList (tp φ₁ φ₂ d) l))) (hm Bool a)).trans
+            (this.trans (congrArg (fun l => some (haltList (tp φ₁ φ₂ d) l))
+              ((hid a).symm.trans (hm _ (PEqualNP.Library.encodePair (a, a))).symm)))
+        steps_le_m := by
+          show _ ≤ 4 * a.length + 4
+          omega } }, fun _ => le_rfl⟩
+
+/-- Unary multiplication of the lengths of a pair takes at most `2 * m ^ 2 + 5 * m + 3` steps
+on a pair of total length `m`. -/
+theorem mul_time :
+    PEqualNP.Library.ComputableInTime PEqualNP.Library.encodePair (fun x : List Bool => x)
+      (fun p : List Bool × List Bool => List.replicate (p.1.length * p.2.length) true)
+      (fun m : ℕ => 2 * m ^ 2 + 5 * m + 3) := by
+  exact ⟨{
+    tm := mulTM
+    inputAlphabet := Equiv.refl _
+    outputAlphabet := Equiv.refl _
+    time := fun m => 2 * m ^ 2 + 5 * m + 3
+    outputsFun := fun p =>
+      { steps := mulSteps p.1.length p.2.length
+        evals_in_steps := by
+          have hm : ∀ (γ : Type) (l : List γ), List.map (Equiv.refl γ).invFun l = l :=
+            fun γ l => by simp
+          have := mul_run p.1 p.2
+          exact (congrArg (fun l => (flip bind (TM2.step mulProg))^[mulSteps p.1.length
+            p.2.length] (some (initList mulTM l))) (hm _ (PEqualNP.Library.encodePair p))).trans
+            (this.trans (congrArg (fun l => some (haltList mulTM l)) (hm Bool _).symm))
+        steps_le_m := by
+          simp only [PEqualNP.Library.encodePair, List.length_append, List.length_map, mulSteps]
+          nlinarith [Nat.zero_le (p.1.length * p.1.length),
+            Nat.zero_le (p.2.length * p.2.length), Nat.zero_le (p.1.length * p.2.length)] } },
+    fun _ => le_rfl⟩
+
+/-- The quadratic clock with an explicit constant. -/
+theorem square_time :
+    PEqualNP.Library.ComputableInTime (fun x : List Bool => x) (fun x : List Bool => x)
+      (fun x : List Bool => List.replicate (x.length ^ 2) true)
+      (fun n : ℕ => 27 * n ^ 2 + 27) := by
+  have h := comp_time (fun x : List Bool => x) PEqualNP.Library.encodePair
+    (fun x : List Bool => x) (fun x : List Bool => (x, x))
+    (fun p : List Bool × List Bool => List.replicate (p.1.length * p.2.length) true)
+    (fun n : ℕ => 4 * n + 4) (fun m : ℕ => 2 * m ^ 2 + 5 * m + 3) (fun n : ℕ => 2 * n)
+    dup_time mul_time
+    (fun a b hab => by
+      have := Nat.pow_le_pow_left hab 2
+      show 2 * a ^ 2 + 5 * a + 3 ≤ 2 * b ^ 2 + 5 * b + 3
+      omega)
+    (fun a => by simp [PEqualNP.Library.encodePair]; omega)
+  have h' : PEqualNP.Library.ComputableInTime (fun x : List Bool => x) (fun x : List Bool => x)
+      (fun x : List Bool => List.replicate (x.length ^ 2) true)
+      (fun n : ℕ => 4 * n + 4 + (2 * (2 * n) + 2) + (2 * (2 * n) ^ 2 + 5 * (2 * n) + 3)) := by
+    simpa only [sq] using h
+  refine time_mono h' fun n => ?_
+  nlinarith [Nat.zero_le (n * n), Nat.le_mul_self n]
+
+end PEqualNP.Library.Machines
+end
+
+
+-- ==== PEqualNP.Library.Helpers.PadMap
+section
+
+/-!
+# Linear-time transducers with an explicit time bound, and two small rewrites
+
+Helper module (proofs only, no statement may use it).
+
+* `fst2_time`: a function produced by a finite-state transducer (at most two output symbols per
+  input symbol, at most one at the end) is computable within `2 * n + 3` steps. This is
+  `fst2_polyTime` with the time bound kept explicit.
+* `sepPair_time`: the pair `(a, x)`, in the pair encoding, goes to `a ++ false :: x`.
+* `consTrue_time`: `y` goes to `true :: y`.
+-/
+
+namespace PEqualNP.Library.Helpers
+
+open Turing PEqualNP.Library.Machines
+
+/-- A transducer function is computable within `2 * n + 3` steps. -/
+theorem fst2_time {α β αΓ βΓ Q : Type} [Fintype αΓ] [Fintype Q] (ea : α → List αΓ)
+    (eb : β → List βΓ) (f : α → β) (δ : Q → αΓ → Q × Option βΓ × Option βΓ)
+    (fin : Q → Option βΓ) (q₀ : Q) (h : ∀ a, eb (f a) = fstRun2 δ fin q₀ (ea a)) :
+    PEqualNP.Library.ComputableInTime ea eb f (fun n => 2 * n + 3) := by
+  classical
+  let d : Option βΓ := if h : Nonempty βΓ then some (Classical.choice h) else none
+  have hd : ∀ _ : βΓ, d ≠ none := by
+    intro y
+    have hn : Nonempty βΓ := ⟨y⟩
+    simp [d, hn]
+  exact ⟨{
+    tm := trM δ fin q₀ d
+    inputAlphabet := Equiv.refl _
+    outputAlphabet := Equiv.refl _
+    time := fun n => 2 * n + 3
+    outputsFun := fun a =>
+      { steps := (ea a).length + 1 + 1 + ((ea a).length + 1)
+        evals_in_steps := by
+          have hm : ∀ (γ : Type) (l : List γ), List.map (Equiv.refl γ).invFun l = l :=
+            fun γ l => by simp
+          have := trM_run δ fin q₀ d hd (ea a)
+          exact (congrArg (fun l => (flip bind (TM2.step (trProg δ fin q₀ d)))^[(ea a).length +
+            1 + 1 + ((ea a).length + 1)] (some (initList (trM δ fin q₀ d) l)))
+            (hm αΓ (ea a))).trans
+            (this.trans (congrArg (fun l => some (haltList (trM δ fin q₀ d) l))
+              ((h a).symm.trans (hm βΓ (eb (f a))).symm)))
+        steps_le_m := by omega } }, fun _ => le_rfl⟩
+
+/-- Transducer writing the separator at the first symbol of the second component. -/
+def sepδ : Bool → (Bool ⊕ Bool) → Bool × Option Bool × Option Bool
+  | false, Sum.inl b => (false, some b, none)
+  | false, Sum.inr b => (true, some false, some b)
+  | true, Sum.inl b => (true, some b, none)
+  | true, Sum.inr b => (true, some b, none)
+
+/-- End of input: write the separator if it was not written. -/
+def sepFin : Bool → Option Bool
+  | false => some false
+  | true => none
+
+theorem sep_run_true (x : List Bool) : fstRun2 sepδ sepFin true (x.map Sum.inr) = x := by
+  induction x with
+  | nil => rfl
+  | cons b x ih => simp [fstRun2, sepδ, ih]
+
+theorem sep_run_false (a x : List Bool) :
+    fstRun2 sepδ sepFin false (a.map Sum.inl ++ x.map Sum.inr) = a ++ false :: x := by
+  induction a with
+  | nil =>
+    cases x with
+    | nil => rfl
+    | cons b x => simp [fstRun2, sepδ, sep_run_true]
+  | cons b a ih => simp [fstRun2, sepδ, ih]
+
+theorem sepPair_time : PEqualNP.Library.ComputableInTime PEqualNP.Library.encodePair
+    (fun x : List Bool => x) (fun p : List Bool × List Bool => p.1 ++ false :: p.2)
+    (fun n => 2 * n + 3) :=
+  fst2_time _ _ _ sepδ sepFin false (fun p => (sep_run_false p.1 p.2).symm)
+
+/-- Transducer writing one extra `true` in front. -/
+def consδ : Bool → Bool → Bool × Option Bool × Option Bool
+  | false, b => (true, some true, some b)
+  | true, b => (true, some b, none)
+
+/-- End of input: write the extra `true` if it was not written. -/
+def consFin : Bool → Option Bool
+  | false => some true
+  | true => none
+
+theorem cons_run_true (y : List Bool) : fstRun2 consδ consFin true y = y := by
+  induction y with
+  | nil => rfl
+  | cons b y ih => simp [fstRun2, consδ, ih]
+
+theorem cons_run_false (y : List Bool) : fstRun2 consδ consFin false y = true :: y := by
+  cases y with
+  | nil => rfl
+  | cons b y => simp [fstRun2, consδ, cons_run_true]
+
+theorem consTrue_time : PEqualNP.Library.ComputableInTime (fun x : List Bool => x)
+    (fun x : List Bool => x) (fun y : List Bool => true :: y) (fun n => 2 * n + 3) :=
+  fst2_time _ _ _ consδ consFin false (fun y => (cons_run_false y).symm)
+
+end PEqualNP.Library.Helpers
+end
+
+
+-- ==== PEqualNP.Library.Evasion.Clock
+section
+
+/-!
+# Evasion chain: the constant-factor unary scaling (T2a) and the exponential clock (CLK)
+
+* `tp_time`: the two-pass machine with the explicit bound `4 * n + 4`.
+* `lin_comp`: linear time composes with linear time when the intermediate output is linear.
+* `scalePair`: `x ↦ (x, 1^(M * |x|))` in linear time, by `M` passes of the two-pass machine on
+  the pair encoding, each pass appending `|x|` symbols to the second component.
+* `t2a : StmtT2a`: `x ↦ 1^(a * |x| + b)` in linear time (project, then `b` times `true ::`).
+* `clk : StmtCLK`: scale by `p`, the exponential clock L083 at `k = 1`, scale by `K` and add `K`.
+-/
+
+namespace PEqualNP.Library.Evasion
+
+open Turing PEqualNP.Library.Machines
+
+/-- The two-pass machine with an explicit time bound. -/
+theorem tp_time {α β Γ₀ Γ₁ : Type} [Fintype Γ₀] (ea : α → List Γ₀) (eb : β → List Γ₁)
+    (f : α → β) (φ₁ φ₂ : Γ₀ → Option Γ₁) (y : Γ₁)
+    (h : ∀ a, eb (f a) = (ea a).filterMap φ₁ ++ (ea a).filterMap φ₂) :
+    PEqualNP.Library.ComputableInTime ea eb f (fun n => 4 * n + 4) := by
+  have hd : ∀ φ : Γ₀ → Option Γ₁, (some y : Option Γ₁) = none → ∀ x, φ x = none :=
+    fun φ h => by simp at h
+  exact ⟨{
+    tm := tp φ₁ φ₂ (some y)
+    inputAlphabet := Equiv.refl _
+    outputAlphabet := Equiv.refl _
+    time := fun n => 4 * n + 4
+    outputsFun := fun a =>
+      { steps := (ea a).length + 1 + ((ea a).length + 1) + ((ea a).length + 1) +
+          ((ea a).length + 1)
+        evals_in_steps := by
+          have hm : ∀ (γ : Type) (l : List γ), List.map (Equiv.refl γ).invFun l = l :=
+            fun γ l => by simp
+          have := tp_run φ₁ φ₂ (some y) (hd φ₁) (hd φ₂) (ea a)
+          exact (congrArg (fun l => (flip bind (TM2.step (tpProg φ₁ φ₂ (some y))))^[(ea a).length
+            + 1 + ((ea a).length + 1) + ((ea a).length + 1) + ((ea a).length + 1)]
+            (some (initList (tp φ₁ φ₂ (some y)) l))) (hm Γ₀ (ea a))).trans
+            (this.trans (congrArg (fun l => some (haltList (tp φ₁ φ₂ (some y)) l))
+              ((h a).symm.trans (hm Γ₁ (eb (f a))).symm)))
+        steps_le_m := by
+          show _ ≤ 4 * (ea a).length + 4
+          omega } }, fun _ => le_rfl⟩
+
+/-- Linear time after linear time, with a linearly bounded intermediate output. -/
+theorem lin_comp {α β γ αΓ βΓ γΓ : Type} {ea : α → List αΓ} {eb : β → List βΓ}
+    {ec : γ → List γΓ} {f : α → β} {g : β → γ} {C₁ C₂ D : ℕ}
+    (h₁ : PEqualNP.Library.ComputableInTime ea eb f (fun n => C₁ * n + C₁))
+    (h₂ : PEqualNP.Library.ComputableInTime eb ec g (fun n => C₂ * n + C₂))
+    (hlen : ∀ a, (eb (f a)).length ≤ D * (ea a).length + D) :
+    ∃ C : ℕ, PEqualNP.Library.ComputableInTime ea ec (fun a => g (f a)) (fun n => C * n + C) := by
+  have h := comp_time ea eb ec f g _ _ (fun n => D * n + D) h₁ h₂
+    (fun a b hab => by
+      show C₂ * a + C₂ ≤ C₂ * b + C₂
+      exact Nat.add_le_add_right (Nat.mul_le_mul_left _ hab) _) hlen
+  refine ⟨C₁ + 2 * D + 2 + C₂ * D + C₂, time_mono h fun n => ?_⟩
+  show C₁ * n + C₁ + (2 * (D * n + D) + 2) + (C₂ * (D * n + D) + C₂) ≤
+    (C₁ + 2 * D + 2 + C₂ * D + C₂) * n + (C₁ + 2 * D + 2 + C₂ * D + C₂)
+  nlinarith [Nat.zero_le (C₂ * n), Nat.zero_le n]
+
+theorem filterMap_const {Γ₀ Γ₁ : Type} (c : Γ₁) (l : List Γ₀) :
+    l.filterMap (fun _ => some c) = List.replicate l.length c := by
+  induction l with
+  | nil => rfl
+  | cons a l ih => simp [ih, List.replicate_succ]
+
+/-- Keep the first component. -/
+def stφ₁ : Bool ⊕ Bool → Option (Bool ⊕ Bool)
+  | Sum.inl b => some (Sum.inl b)
+  | Sum.inr _ => none
+
+/-- Second component of the pair encoding. -/
+def prφ : Bool ⊕ Bool → Option Bool
+  | Sum.inl _ => none
+  | Sum.inr b => some b
+
+theorem filterMap_stφ₁ (x y : List Bool) :
+    (PEqualNP.Library.encodePair (x, y)).filterMap stφ₁ = x.map Sum.inl := by
+  induction x with
+  | nil =>
+    simp only [PEqualNP.Library.encodePair, List.map_nil, List.nil_append]
+    induction y with
+    | nil => rfl
+    | cons b y ih => simp [stφ₁]
+  | cons b x ih => simpa [PEqualNP.Library.encodePair, stφ₁] using ih
+
+theorem filterMap_prφ (x y : List Bool) :
+    (PEqualNP.Library.encodePair (x, y)).filterMap prφ = y := by
+  induction x with
+  | nil =>
+    simp only [PEqualNP.Library.encodePair, List.map_nil, List.nil_append]
+    induction y with
+    | nil => rfl
+    | cons b y ih => simpa [prφ] using ih
+  | cons b x ih => exact (List.filterMap_cons_none rfl).trans ih
+
+/-- One pass: append `|x|` ones to the second component. -/
+theorem step_time : PEqualNP.Library.ComputableInTime PEqualNP.Library.encodePair
+    PEqualNP.Library.encodePair
+    (fun q : List Bool × List Bool => (q.1, List.replicate (q.1.length + q.2.length) true))
+    (fun n => 4 * n + 4) :=
+  tp_time _ _ _ stφ₁ (fun _ => some (Sum.inr true)) (Sum.inl true) (fun q => by
+    rw [filterMap_const, filterMap_stφ₁]
+    simp [PEqualNP.Library.encodePair, List.map_replicate])
+
+/-- The pair `(x, 1^(M * |x|))` in linear time. -/
+theorem scalePair (M : ℕ) : ∃ C : ℕ, PEqualNP.Library.ComputableInTime (fun x : List Bool => x)
+    PEqualNP.Library.encodePair (fun x : List Bool => (x, List.replicate (M * x.length) true))
+    (fun n => C * n + C) := by
+  induction M with
+  | zero =>
+    refine ⟨4, time_mono (tp_time _ _ _ (fun b => some (Sum.inl b)) (fun _ => none)
+      (Sum.inl true) (fun x => ?_)) fun n => by omega⟩
+    simp [PEqualNP.Library.encodePair]
+  | succ M ih =>
+    obtain ⟨C, hC⟩ := ih
+    obtain ⟨C', hC'⟩ := lin_comp (D := M + 1) hC
+      (time_mono step_time fun n => (by omega : 4 * n + 4 ≤ 4 * n + 4)) (fun x => by
+        simp only [PEqualNP.Library.encodePair, List.length_append, List.length_map,
+          List.length_replicate]
+        nlinarith)
+    refine ⟨C', ?_⟩
+    have e : (fun x : List Bool => (x, List.replicate ((M + 1) * x.length) true)) =
+        (fun x : List Bool => (x, List.replicate (x.length + (M * x.length)) true)) := by
+      funext x; congr 2; ring
+    rw [e]
+    simpa only [List.length_replicate] using hC'
+
+/-- T2a: `x ↦ 1^(a * |x| + b)` in linear time. -/
+theorem t2a : StmtT2a := by
+  intro a b
+  induction b with
+  | zero =>
+    obtain ⟨C, hC⟩ := scalePair a
+    have hp : PEqualNP.Library.ComputableInTime PEqualNP.Library.encodePair
+        (fun x : List Bool => x) (fun q : List Bool × List Bool => q.2) (fun n => 4 * n + 4) :=
+      tp_time _ _ _ prφ (fun _ => none) true (fun q => by
+        rw [filterMap_prφ]; simp)
+    obtain ⟨C', hC'⟩ := lin_comp (D := a + 1) hC hp (fun x => by
+      simp only [PEqualNP.Library.encodePair, List.length_append, List.length_map,
+        List.length_replicate]
+      nlinarith)
+    exact ⟨C', by simpa using hC'⟩
+  | succ b ih =>
+    obtain ⟨C, hC⟩ := ih
+    have hc : PEqualNP.Library.ComputableInTime (fun x : List Bool => x)
+        (fun x : List Bool => x) (fun y : List Bool => true :: y) (fun n => 3 * n + 3) :=
+      time_mono PEqualNP.Library.Helpers.consTrue_time fun n => by omega
+    obtain ⟨C', hC'⟩ := lin_comp (D := a + b) hC hc (fun x => by
+      simp only [List.length_replicate]
+      nlinarith)
+    refine ⟨C', ?_⟩
+    have e : (fun x : List Bool => List.replicate (a * x.length + (b + 1)) true) =
+        (fun x : List Bool => true :: List.replicate (a * x.length + b) true) := by
+      funext x; rw [← Nat.add_assoc, List.replicate_succ]
+    rw [e]
+    exact hC'
+
+/-- CLK: the clock `m ↦ K * 2 ^ (p * m) + K` is constructible. -/
+theorem clk : StmtCLK := by
+  intro p K hp hK
+  refine ⟨fun a b hab => ?_, fun n => ?_, ?_⟩
+  · show K * 2 ^ (p * a) + K ≤ K * 2 ^ (p * b) + K
+    have := Nat.pow_le_pow_right (by norm_num : 0 < 2) (Nat.mul_le_mul_left p hab)
+    exact Nat.add_le_add_right (Nat.mul_le_mul_left K this) K
+  · show n ≤ K * 2 ^ (p * n) + K
+    have h1 : n < 2 ^ n := Nat.lt_two_pow_self
+    have h2 : 2 ^ n ≤ 2 ^ (p * n) :=
+      Nat.pow_le_pow_right (by norm_num) (Nat.le_mul_of_pos_left n hp)
+    have h3 : 2 ^ (p * n) ≤ K * 2 ^ (p * n) := Nat.le_mul_of_pos_left _ hK
+    omega
+  · obtain ⟨C₁, hC₁⟩ := t2a p 0
+    obtain ⟨c, hc⟩ := PEqualNP.Library.L083 1 le_rfl
+    obtain ⟨C₃, hC₃⟩ := t2a K K
+    have h12 := comp_time (fun x : List Bool => x) (fun x : List Bool => x)
+      (fun x : List Bool => x) _ _ _ _ (fun n => p * n + 0) hC₁ hc
+      (fun a b hab => by
+        show c * 2 ^ (a ^ 1) + c ≤ c * 2 ^ (b ^ 1) + c
+        simp only [pow_one]
+        exact Nat.add_le_add_right (Nat.mul_le_mul_left c
+          (Nat.pow_le_pow_right (by norm_num) hab)) c)
+      (fun x => by simp)
+    have h123 := comp_time (fun x : List Bool => x) (fun x : List Bool => x)
+      (fun x : List Bool => x) _ _ _ _ (fun n => 2 ^ ((p * n + 0) ^ 1)) h12 hC₃
+      (fun a b hab => by
+        show C₃ * a + C₃ ≤ C₃ * b + C₃
+        exact Nat.add_le_add_right (Nat.mul_le_mul_left _ hab) _)
+      (fun x => by simp)
+    simp only [List.length_replicate, pow_one, Nat.add_zero] at h123
+    refine ⟨C₁ + 2 * p + c + 2 + C₃ + C₁ + c + C₃ + 4, time_mono h123 fun n => ?_⟩
+    have h1 : n < 2 ^ n := Nat.lt_two_pow_self
+    have h2 : 2 ^ n ≤ 2 ^ (p * n) :=
+      Nat.pow_le_pow_right (by norm_num) (Nat.le_mul_of_pos_left n hp)
+    have h3 : 2 ^ (p * n) ≤ K * 2 ^ (p * n) := Nat.le_mul_of_pos_left _ hK
+    show _ ≤ (C₁ + 2 * p + c + 2 + C₃ + C₁ + c + C₃ + 4) * (K * 2 ^ (p * n) + K) +
+      (C₁ + 2 * p + c + 2 + C₃ + C₁ + c + C₃ + 4)
+    generalize 2 ^ (p * n) = E at *
+    generalize K * E = KE at *
+    have hnE : n ≤ E := by omega
+    nlinarith [Nat.mul_le_mul_left C₁ hnE, Nat.mul_le_mul_left p hnE,
+      Nat.mul_le_mul_left (C₁ + 2 * p + c + 2 + C₃ + C₁ + c + C₃ + 4) h3]
+
+end PEqualNP.Library.Evasion
+end
+
+
+-- ==== PEqualNP.TMC.Timed
+section
+
+/-! # Timed combinators: explicit step bounds through composition and fan-out
+
+`ComputableInPolyTime` forgets the polynomial. Rows such as KANNAN-ILP (2b49f8e69cde) fix the
+step bound (`ComputableInTime … T` with a given `T`), so the combinators are needed with the time
+kept explicit. This file gives:
+
+* `gfirstL_time`: run a machine on the first component of a typed pair, with the output length
+  bounded by a monotone function of the input length (the Library's `gfirst_time` takes a
+  constant bound).
+-/
+
+namespace TMC.Timed
+open Turing PEqualNP.Library PEqualNP.Library.Machines
+
+/-- Running a machine on the first component of a typed pair, with an explicit time bound and an
+output length bounded by a monotone function of the input length. -/
+theorem gfirstL_time {α β γ A B C : Type} [Fintype A] [Fintype B] [Fintype C]
+    [Inhabited A] [Inhabited B] [Inhabited C]
+    (ea : α → List A) (eb : β → List B) (ec : γ → List C) (f : α → β) (t len : ℕ → ℕ)
+    (ht : Monotone t) (hl : Monotone len) (hL : ∀ a, (eb (f a)).length ≤ len (ea a).length)
+    (h : ComputableInTime ea eb f t) :
+    ComputableInTime (fun p : α × γ => Gen.gpair (ea p.1, ec p.2))
+      (fun p : β × γ => Gen.gpair (eb p.1, ec p.2)) (fun p => (f p.1, p.2))
+      (fun n => t n + 2 * n + 2 * len n + 5) := by
+  obtain ⟨c, hc⟩ := h
+  let e₀ : A → c.tm.Γ c.tm.k₀ := fun a => c.inputAlphabet.invFun a
+  let e₁ : c.tm.Γ c.tm.k₁ → B := fun y => c.outputAlphabet y
+  let T : ℕ → ℕ := fun n => t n + 2 * n + 2 * len n + 5
+  have key : ∀ p : α × γ, ∃ n, n ≤ T (Gen.gpair (ea p.1, ec p.2)).length ∧
+      (flip bind (TM2.step (Gen.firstProg c.tm C e₀ e₁)))^[n]
+          (some (initList (Gen.firstM c.tm C e₀ e₁) (Gen.gpair (ea p.1, ec p.2)))) =
+        some (haltList (Gen.firstM c.tm C e₀ e₁) (Gen.gpair (eb (f p.1), ec p.2))) := by
+    rintro ⟨a, w⟩
+    have hs : ∃ s, s ≤ c.time (ea a).length ∧
+        (flip bind (TM2.step c.tm.m))^[s] (some (initList c.tm ((ea a).map e₀))) =
+          some (haltList c.tm (List.map c.outputAlphabet.invFun (eb (f a)))) :=
+      ⟨(c.outputsFun a).steps, (c.outputsFun a).steps_le_m, (c.outputsFun a).evals_in_steps⟩
+    obtain ⟨s, b1, h⟩ := hs
+    obtain ⟨n, hn, hrun⟩ := Gen.first_run (C := C) e₀ e₁ (ea a) (ec w) _ s h
+    have hm : (List.map c.outputAlphabet.invFun (eb (f a))).map e₁ = eb (f a) := by
+      rw [List.map_map]
+      conv_rhs => rw [← List.map_id (eb (f a))]
+      exact List.map_congr_left fun y _ => c.outputAlphabet.right_inv y
+    rw [hm] at hrun
+    refine ⟨n, hn.trans ?_, hrun⟩
+    have b2 : c.time (ea a).length ≤ t ((ea a).length + (ec w).length) :=
+      (hc _).trans (ht (by omega))
+    have b3 : (eb (f a)).length ≤ len ((ea a).length + (ec w).length) :=
+      (hL a).trans (hl (by omega))
+    simp only [T, Gen.gpair_length, List.length_map]
+    omega
+  exact ⟨{
+    tm := Gen.firstM c.tm C e₀ e₁
+    inputAlphabet := Equiv.refl _
+    outputAlphabet := Equiv.refl _
+    time := T
+    outputsFun := fun p =>
+      { steps := Classical.choose (key p)
+        evals_in_steps := by
+          have hm : ∀ (γ : Type) (l : List γ), List.map (Equiv.refl γ).invFun l = l :=
+            fun γ l => by simp
+          exact (congrArg (fun l => (flip bind (TM2.step (Gen.firstProg c.tm C e₀ e₁)))^[
+            Classical.choose (key p)] (some (initList (Gen.firstM c.tm C e₀ e₁) l)))
+            (hm _ (Gen.gpair (ea p.1, ec p.2)))).trans ((Classical.choose_spec (key p)).2.trans
+            (congrArg (fun l => some (haltList (Gen.firstM c.tm C e₀ e₁) l))
+              (hm _ (Gen.gpair (eb (f p.1), ec p.2))).symm))
+        steps_le_m := (Classical.choose_spec (key p)).1 } }, fun _ => le_rfl⟩
+
+/-- Weakening the time bound. -/
+theorem mono {α β αΓ βΓ : Type} {ea : α → List αΓ} {eb : β → List βΓ} {f : α → β} {t t' : ℕ → ℕ}
+    (h : ComputableInTime ea eb f t) (ht : ∀ n, t n ≤ t' n) : ComputableInTime ea eb f t' := by
+  obtain ⟨c, hc⟩ := h
+  exact ⟨c, fun n => (hc n).trans (ht n)⟩
+
+private theorem fm_some_bm60 {α β γ : Type} (h : α → β) (φ : β → Option γ) (g : α → γ)
+    (hφ : ∀ a, φ (h a) = some (g a)) (l : List α) : (l.map h).filterMap φ = l.map g := by
+  induction l with
+  | nil => rfl
+  | cons a l ih => simp [hφ, ih]
+
+private theorem fm_none_bm60 {α β γ : Type} (h : α → β) (φ : β → Option γ)
+    (hφ : ∀ a, φ (h a) = none) (l : List α) : (l.map h).filterMap φ = [] := by
+  induction l with
+  | nil => rfl
+  | cons a l ih => simp [hφ, ih]
+
+/-- Typed duplication `a ↦ (a, a)` in `4 n + 4` steps. -/
+theorem dupT_time {α : Type} (ea : α → List Bool) :
+    ComputableInTime ea (fun p : α × α => encodePair (ea p.1, ea p.2)) (fun a => (a, a))
+      (fun n => 4 * n + 4) := by
+  refine PEqualNP.Library.Evasion.tp_time _ _ _ (fun b : Bool => some (Sum.inl b))
+    (fun b : Bool => some (Sum.inr b)) (Sum.inl true) ?_
+  intro a
+  have h1 := fm_some_bm60 (fun b : Bool => b) (fun b : Bool => some (Sum.inl (β := Bool) b))
+    Sum.inl (fun _ => rfl) (ea a)
+  have h2 := fm_some_bm60 (fun b : Bool => b) (fun b : Bool => some (Sum.inr (α := Bool) b))
+    Sum.inr (fun _ => rfl) (ea a)
+  simp only [List.map_id'] at h1 h2
+  simp only [encodePair, h1, h2]
+
+/-- Typed swap `(b, d) ↦ (d, b)` in `4 n + 4` steps. -/
+theorem swapT_time {β δ : Type} (eb : β → List Bool) (ed : δ → List Bool) :
+    ComputableInTime (fun p : β × δ => encodePair (eb p.1, ed p.2))
+      (fun p : δ × β => encodePair (ed p.1, eb p.2)) (fun p => (p.2, p.1)) (fun n => 4 * n + 4) := by
+  refine PEqualNP.Library.Evasion.tp_time _ _ _
+    (fun s : Bool ⊕ Bool => Sum.elim (fun _ => none) (fun b => some (Sum.inl b)) s)
+    (fun s : Bool ⊕ Bool => Sum.elim (fun b => some (Sum.inr b)) (fun _ => none) s) (Sum.inl true) ?_
+  rintro ⟨x, w⟩
+  simp only [encodePair, List.filterMap_append]
+  rw [fm_none_bm60 Sum.inl _ (fun _ => rfl) (eb x),
+    fm_some_bm60 Sum.inr _ Sum.inl (fun _ => rfl) (ed w),
+    fm_some_bm60 Sum.inl _ Sum.inr (fun _ => rfl) (eb x),
+    fm_none_bm60 Sum.inr _ (fun _ => rfl) (ed w)]
+  simp
+
+/-- Typed first-component action with time kept explicit (on `encodePair`). -/
+theorem firstT_time {α β δ : Type} {ea : α → List Bool} {eb : β → List Bool} {f : α → β}
+    {t len : ℕ → ℕ} (ht : Monotone t) (hl : Monotone len)
+    (hL : ∀ a, (eb (f a)).length ≤ len (ea a).length)
+    (h : ComputableInTime ea eb f t) (ed : δ → List Bool) :
+    ComputableInTime (fun p : α × δ => encodePair (ea p.1, ed p.2))
+      (fun p : β × δ => encodePair (eb p.1, ed p.2)) (fun p => (f p.1, p.2))
+      (fun n => t n + 2 * n + 2 * len n + 5) :=
+  gfirstL_time (C := Bool) ea eb ed f t len ht hl hL h
+
+theorem len_pair (x y : List Bool) : (encodePair (x, y)).length = x.length + y.length := by
+  simp [encodePair]
+
+/-- **Timed fan-out** `a ↦ (f a, g a)`. With `S n = 2 n + lf (2 n)` and `B n = S n + lg (S n)`,
+the bound is `tf (B n) + tg (B n) + 40 B n + 40`. -/
+theorem fan_time {α β γ : Type} {ea : α → List Bool} {eb : β → List Bool} {ec : γ → List Bool}
+    {f : α → β} {g : α → γ} {tf tg lf lg : ℕ → ℕ}
+    (mtf : Monotone tf) (mtg : Monotone tg) (mlf : Monotone lf) (mlg : Monotone lg)
+    (hlf : ∀ a, (eb (f a)).length ≤ lf (ea a).length)
+    (hlg : ∀ a, (ec (g a)).length ≤ lg (ea a).length)
+    (hf : ComputableInTime ea eb f tf) (hg : ComputableInTime ea ec g tg) :
+    ComputableInTime ea (fun q : β × γ => encodePair (eb q.1, ec q.2)) (fun a => (f a, g a))
+      (fun n => tf (2 * n + lf (2 * n) + lg (2 * n + lf (2 * n))) +
+        tg (2 * n + lf (2 * n) + lg (2 * n + lf (2 * n))) +
+        40 * (2 * n + lf (2 * n) + lg (2 * n + lf (2 * n))) + 40) := by
+  have F1 := firstT_time mtf mlf hlf hf ea
+  have G1 := firstT_time mtg mlg hlg hg eb
+  have mF : Monotone (fun n => tf n + 2 * n + 2 * lf n + 5) := by
+    intro a b h; have := mtf h; have := mlf h; simp only; omega
+  have mG : Monotone (fun n => tg n + 2 * n + 2 * lg n + 5) := by
+    intro a b h; have := mtg h; have := mlg h; simp only; omega
+  have mS : Monotone (fun n : ℕ => 4 * n + 4) := by intro a b h; simp only; omega
+  have c1 := comp_time _ _ _ _ _ _ _ (fun n => 2 * n) (dupT_time ea) F1 mF
+    (fun a => by simp [len_pair]; omega)
+  have c2 := comp_time _ _ _ _ _ _ _ (fun n => lf n + n) c1 (swapT_time eb ea) mS
+    (fun a => by simp only [len_pair]; have := hlf a; omega)
+  have c3 := comp_time _ _ _ _ _ _ _ (fun n => n + lf n) c2 G1 mG
+    (fun a => by simp only [len_pair]; have := hlf a; omega)
+  have c4 := comp_time _ _ _ _ _ _ _ (fun n => lg n + lf n) c3 (swapT_time ec eb) mS
+    (fun a => by simp only [len_pair]; have := hlf a; have := hlg a; omega)
+  refine mono c4 (fun n => ?_)
+  have l1 : lf n ≤ lf (2 * n) := mlf (by omega)
+  have e1 : n + lf n ≤ 2 * n + lf (2 * n) := by omega
+  have l2 : lg n ≤ lg (2 * n + lf (2 * n)) := mlg (by omega)
+  have l3 : lg (n + lf n) ≤ lg (2 * n + lf (2 * n)) := mlg e1
+  have t1 : tf (2 * n) ≤ tf (2 * n + lf (2 * n) + lg (2 * n + lf (2 * n))) := mtf (by omega)
+  have t2 : tg (n + lf n) ≤ tg (2 * n + lf (2 * n) + lg (2 * n + lf (2 * n))) := mtg (by omega)
+  omega
+
+end TMC.Timed
+end
+
+
+-- ==== PEqualNP.TMC.TimedNum
+section
+
+/-! # Timed number-valued machines
+
+`TB ea eb f T L`: `f` is computed within the monotone time `T`, and its encoded output has length at
+most the monotone `L` of the encoded input length. Combinators build bundles with explicit `T`, `L`,
+so a final bound such as `(n+2)^(a(n+1)) (l+1)^a` (KANNAN-ILP, 2b49f8e69cde) can be checked by `mono`.
+-/
+
+namespace TMC.TimedNum
+open TMC.Timed PEqualNP.Library PEqualNP.Library.Machines PEqualNP.CircuitLowerBounds
+
+/-- A timed machine bundle. -/
+structure TB {α β : Type} (ea : α → List Bool) (eb : β → List Bool) (f : α → β) (T L : ℕ → ℕ) :
+    Prop where
+  run : ComputableInTime ea eb f T
+  mT : Monotone T
+  mL : Monotone L
+  len : ∀ a, (eb (f a)).length ≤ L (ea a).length
+
+/-- Weaken time and length bounds. -/
+theorem TB.mono' {α β : Type} {ea : α → List Bool} {eb : β → List Bool} {f : α → β}
+    {T L T' L' : ℕ → ℕ} (h : TB ea eb f T L) (mT : Monotone T') (mL : Monotone L')
+    (hT : ∀ n, T n ≤ T' n) (hL : ∀ n, L n ≤ L' n) : TB ea eb f T' L' :=
+  ⟨mono h.run hT, mT, mL, fun a => (h.len a).trans (hL _)⟩
+
+private theorem fm_some_bm61 {α β γ : Type} (h : α → β) (φ : β → Option γ) (g : α → γ)
+    (hφ : ∀ a, φ (h a) = some (g a)) (l : List α) : (l.map h).filterMap φ = l.map g := by
+  induction l with
+  | nil => rfl
+  | cons a l ih => simp [hφ, ih]
+
+/-- Typed concatenation of a pair in `4 n + 4` steps. -/
+theorem appendT_time {β γ : Type} (eb : β → List Bool) (ec : γ → List Bool) :
+    ComputableInTime (fun q : β × γ => encodePair (eb q.1, ec q.2))
+      (fun q : β × γ => eb q.1 ++ ec q.2) (fun q => q) (fun n => 4 * n + 4) := by
+  refine PEqualNP.Library.Evasion.tp_time _ _ _
+    (fun s : Bool ⊕ Bool => Sum.elim (fun b => some b) (fun b => some b) s)
+    (fun _ => none) true ?_
+  rintro ⟨x, w⟩
+  simp only [encodePair, List.filterMap_append]
+  have hn : ∀ l : List (Bool ⊕ Bool), l.filterMap (fun _ => (none : Option Bool)) = [] := by
+    intro l; induction l <;> simp_all
+  rw [hn, hn, fm_some_bm61 Sum.inl _ (fun b => b) (fun _ => rfl) (eb x),
+    fm_some_bm61 Sum.inr _ (fun b => b) (fun _ => rfl) (ec w)]
+  simp
+
+/-- The fan-out time bound, as a function. -/
+def fanT (Tf Tg Lf Lg : ℕ → ℕ) (n : ℕ) : ℕ :=
+  let B := 2 * n + Lf (2 * n) + Lg (2 * n + Lf (2 * n))
+  Tf B + Tg B + 40 * B + 40
+
+theorem fanT_mono {Tf Tg Lf Lg : ℕ → ℕ} (a : Monotone Tf) (b : Monotone Tg) (c : Monotone Lf)
+    (d : Monotone Lg) : Monotone (fanT Tf Tg Lf Lg) := by
+  intro x y h
+  have h1 : Lf (2 * x) ≤ Lf (2 * y) := c (by omega)
+  have h2 : Lg (2 * x + Lf (2 * x)) ≤ Lg (2 * y + Lf (2 * y)) := d (by omega)
+  have h3 := a (show 2 * x + Lf (2 * x) + Lg (2 * x + Lf (2 * x)) ≤
+    2 * y + Lf (2 * y) + Lg (2 * y + Lf (2 * y)) by omega)
+  have h4 := b (show 2 * x + Lf (2 * x) + Lg (2 * x + Lf (2 * x)) ≤
+    2 * y + Lf (2 * y) + Lg (2 * y + Lf (2 * y)) by omega)
+  simp only [fanT]
+  omega
+
+/-- **Timed concatenated fan-out** `a ↦ eb (f a) ++ ec (g a)`. -/
+theorem fanC {α β γ : Type} {ea : α → List Bool} {eb : β → List Bool} {ec : γ → List Bool}
+    {f : α → β} {g : α → γ} {Tf Tg Lf Lg : ℕ → ℕ}
+    (hf : TB ea eb f Tf Lf) (hg : TB ea ec g Tg Lg) :
+    TB ea (fun q : β × γ => eb q.1 ++ ec q.2) (fun a => (f a, g a))
+      (fun n => fanT Tf Tg Lf Lg n + 6 * (Lf n + Lg n) + 6) (fun n => Lf n + Lg n) := by
+  have F := fan_time hf.mT hg.mT hf.mL hg.mL hf.len hg.len hf.run hg.run
+  have mA : Monotone (fun n : ℕ => 4 * n + 4) := by intro a b h; simp only; omega
+  have C := comp_time _ _ _ _ _ _ _ (fun n => Lf n + Lg n) F (appendT_time eb ec) mA
+    (fun a => by simp only [len_pair]; have := hf.len a; have := hg.len a; omega)
+  refine ⟨mono C (fun n => ?_), ?_, ?_, ?_⟩
+  · simp only [fanT]; omega
+  · intro x y h
+    have := fanT_mono hf.mT hg.mT hf.mL hg.mL h
+    have := hf.mL h; have := hg.mL h
+    simp only; omega
+  · intro x y h; have := hf.mL h; have := hg.mL h; simp only; omega
+  · intro a; simp only [List.length_append]; have := hf.len a; have := hg.len a; omega
+
+/-- Apply a timed machine after another. -/
+theorem comp {α β γ : Type} {ea : α → List Bool} {eb : β → List Bool} {ec : γ → List Bool}
+    {f : α → β} {g : β → γ} {T1 L1 T2 L2 : ℕ → ℕ}
+    (h1 : TB ea eb f T1 L1) (h2 : TB eb ec g T2 L2) :
+    TB ea ec (fun a => g (f a)) (fun n => T1 n + (2 * L1 n + 2) + T2 (L1 n)) (fun n => L2 (L1 n)) := by
+  refine ⟨comp_time _ _ _ _ _ _ _ L1 h1.run h2.run h2.mT h1.len, ?_, ?_, ?_⟩
+  · intro x y h
+    have := h1.mT h; have := h1.mL h; have := h2.mT (h1.mL h)
+    simp only; omega
+  · intro x y h; exact h2.mL (h1.mL h)
+  · intro a; exact (h2.len (f a)).trans (h2.mL (h1.len a))
+
+/-- **Binary operation on two number-valued machines**. -/
+theorem bin {α β : Type} {ea : α → List Bool} {eb : β → List Bool} {op : ℕ × ℕ → β}
+    {f g : α → ℕ} {To Lo Tf Tg Lf Lg : ℕ → ℕ}
+    (hop : TB NumKit.E2N eb op To Lo) (hf : TB ea encodeNat f Tf Lf) (hg : TB ea encodeNat g Tg Lg) :
+    TB ea eb (fun a => op (f a, g a))
+      (fun n => (fanT Tf Tg Lf Lg n + 6 * (Lf n + Lg n) + 6) + (2 * (Lf n + Lg n) + 2) +
+        To (Lf n + Lg n)) (fun n => Lo (Lf n + Lg n)) :=
+  comp (fanC hf hg) hop
+
+theorem len_encodeNat (a : ℕ) : (encodeNat a).length = 2 * a.size + 1 := by
+  simp [encodeNat, Nat.size_eq_bits_len]; ring
+
+theorem size_add_le (a b : ℕ) : (a + b).size ≤ max a.size b.size + 1 := by
+  rw [Nat.size_le]
+  have ha := Nat.lt_size_self a
+  have hb := Nat.lt_size_self b
+  have h1 : 2 ^ a.size ≤ 2 ^ max a.size b.size := Nat.pow_le_pow_right (by norm_num) (le_max_left _ _)
+  have h2 : 2 ^ b.size ≤ 2 ^ max a.size b.size := Nat.pow_le_pow_right (by norm_num) (le_max_right _ _)
+  rw [pow_succ]; omega
+
+theorem size_mul_le (a b : ℕ) : (a * b).size ≤ a.size + b.size := by
+  rw [Nat.size_le, pow_add]
+  exact Nat.mul_lt_mul'' (Nat.lt_size_self a) (Nat.lt_size_self b)
+
+theorem size_sub_le (a b : ℕ) : (a - b).size ≤ a.size := Nat.size_le_size (Nat.sub_le a b)
+
+theorem monoLin (c d : ℕ) : Monotone (fun n : ℕ => c * n + d) := by
+  intro x y h; simp only; exact Nat.add_le_add_right (Nat.mul_le_mul_left c h) d
+
+/-- Addition: `10 n + 30` steps, output at most `n + 2`. -/
+theorem addTB : TB NumKit.E2N encodeNat (fun p : ℕ × ℕ => p.1 + p.2) (fun n => 10 * n + 30)
+    (fun n => 1 * n + 2) :=
+  ⟨TMC.Add.add_time, monoLin 10 30, monoLin 1 2, fun p => by
+    simp only [NumKit.E2N, List.length_append, len_encodeNat]
+    have := size_add_le p.1 p.2
+    have := max_le_add_of_nonneg (Nat.zero_le p.1.size) (Nat.zero_le p.2.size)
+    omega⟩
+
+/-- Multiplication: `10 n^2 + 60 n + 70` steps, output at most `n`. -/
+theorem mulTB : TB NumKit.E2N encodeNat (fun p : ℕ × ℕ => p.1 * p.2)
+    (fun n => 10 * n ^ 2 + 60 * n + 70) (fun n => 1 * n + 0) :=
+  ⟨TMC.Mul.mul_time, fun x y h => by have := Nat.pow_le_pow_left h 2; show 10 * x ^ 2 + 60 * x + 70 ≤ 10 * y ^ 2 + 60 * y + 70; omega,
+    monoLin 1 0, fun p => by
+    simp only [NumKit.E2N, List.length_append, len_encodeNat]
+    have := size_mul_le p.1 p.2; omega⟩
+
+/-- Truncated subtraction: `10 n + 40` steps, output at most `n`. -/
+theorem subTB : TB NumKit.E2N encodeNat (fun p : ℕ × ℕ => p.1 - p.2) (fun n => 10 * n + 40)
+    (fun n => 1 * n + 0) :=
+  ⟨TMC.Sub.sub_time, monoLin 10 40, monoLin 1 0, fun p => by
+    simp only [NumKit.E2N, List.length_append, len_encodeNat]
+    have := size_sub_le p.1 p.2; omega⟩
+
+/-- Comparisons: `10 n + 30` steps, one output symbol. -/
+theorem ltTB : TB NumKit.E2N Computability.encodeBool (fun p : ℕ × ℕ => decide (p.1 < p.2))
+    (fun n => 10 * n + 30) (fun n => 0 * n + 1) :=
+  ⟨TMC.Cmp.lt_time, monoLin 10 30, monoLin 0 1, fun p => by simp [Computability.encodeBool]⟩
+
+theorem leTB : TB NumKit.E2N Computability.encodeBool (fun p : ℕ × ℕ => decide (p.1 ≤ p.2))
+    (fun n => 10 * n + 30) (fun n => 0 * n + 1) :=
+  ⟨TMC.Cmp.le_time, monoLin 10 30, monoLin 0 1, fun p => by simp [Computability.encodeBool]⟩
+
+theorem eqTB : TB NumKit.E2N Computability.encodeBool (fun p : ℕ × ℕ => decide (p.1 = p.2))
+    (fun n => 10 * n + 30) (fun n => 0 * n + 1) :=
+  ⟨TMC.Cmp.eq_time, monoLin 10 30, monoLin 0 1, fun p => by simp [Computability.encodeBool]⟩
+
+end TMC.TimedNum
 end
 
 

@@ -284,4 +284,30 @@ theorem zipSel_polyTime (f : ℕ × ℕ → ℕ)
     · rw [hout]; convert hr using 3 <;> simp [hs, PEqualNP.CircuitLowerBounds.encodeNat, pairs]
     · rw [hout]; convert hr using 3 <;> simp [hs, PEqualNP.CircuitLowerBounds.encodeNat, pairs]
 
+/-- `zipSel_polyTime` with its step bound kept explicit. -/
+theorem zipSel_time (f : ℕ × ℕ → ℕ)
+    (hf : ∀ p : ℕ × ℕ, f p =
+      if sel (st stp (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length))
+      then val (obits stp o1 (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length))
+      else val (obits stp o2 (Nat.bits p.1) (Nat.bits p.2) (max (Nat.bits p.1).length (Nat.bits p.2).length))) :
+    PEqualNP.Library.ComputableInTime
+      (fun p : ℕ × ℕ => PEqualNP.CircuitLowerBounds.encodeNat p.1 ++ PEqualNP.CircuitLowerBounds.encodeNat p.2)
+      PEqualNP.CircuitLowerBounds.encodeNat f (fun n => 10 * n + 40) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (progS stp o1 o2 sel) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 40) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := progS_run stp o1 o2 sel (Nat.bits p.1) (Nat.bits p.2)
+  refine ⟨t, ?_, ?_⟩
+  · simp [PEqualNP.CircuitLowerBounds.encodeNat] at ht ⊢
+    have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+    have h2 : (pairs (Nat.bits p.2)).length = 2 * (Nat.bits p.2).length := length_pairs _
+    simp [pairs] at h1 h2
+    omega
+  · simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+    have hout : ∀ R, PEqualNP.CircuitLowerBounds.encodeNat (val R) = pairs (norm R) ++ [false] := by
+      intro R; show pairs (Nat.bits _) ++ [false] = _; rw [bits_val_norm]
+    rw [hf]
+    split_ifs with hs
+    · rw [hout]; convert hr using 3 <;> simp [hs, PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+    · rw [hout]; convert hr using 3 <;> simp [hs, PEqualNP.CircuitLowerBounds.encodeNat, pairs]
+
 end TMC.ZipSel

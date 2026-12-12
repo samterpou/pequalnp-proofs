@@ -86,6 +86,21 @@ theorem dupR_polyTime : PEqualNP.Library.ComputableInPolyTime
   simp [pairs] at h1
   omega
 
+/-- `dupR_polyTime` with its step bound kept explicit. -/
+theorem dupR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × List Bool => encodeNat p.1 ++ p.2)
+    (fun q : ℕ × ℕ × List Bool => encodeNat q.1 ++ encodeNat q.2.1 ++ q.2.2) (fun p => (p.1, p.1, p.2)) (fun n => 10 * n + 20) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ dupP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 20) (fun p => ?_)
+  have hr := dupP_run (Nat.bits p.1) p.2
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, List.append_assoc]
+  rw [enc_split, enc_split]
+  refine ⟨_, ?_, hr⟩
+  simp [encodeNat]
+  have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+  simp [pairs] at h1
+  omega
+
 /-- `(a, b, r) ↦ (b, a, r)` -/
 def swapP : BP 6 :=
   .seq (.blk (TMC.B.pushC 2 false (TMC.B.pushC 3 false .done))) (.seq (movePairs 0 [2]) (.seq (movePairs 0 [3])
@@ -172,6 +187,22 @@ theorem swapR_polyTime : PEqualNP.Library.ComputableInPolyTime
   simp [pairs] at h1 h2
   omega
 
+/-- `swapR_polyTime` with its step bound kept explicit. -/
+theorem swapR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × ℕ × List Bool => encodeNat q.1 ++ encodeNat q.2.1 ++ q.2.2) (fun p => (p.2.1, p.1, p.2.2)) (fun n => 10 * n + 30) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ swapP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 30) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := swapP_run (Nat.bits p.1) (Nat.bits p.2.1) p.2.2
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, List.append_assoc]
+  rw [enc_split, enc_split, enc_split, enc_split]
+  refine ⟨_, ?_, hr⟩
+  simp [encodeNat]
+  have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+  have h2 : (pairs (Nat.bits p.2.1)).length = 2 * (Nat.bits p.2.1).length := length_pairs _
+  simp [pairs] at h1 h2
+  omega
+
 /-- `(a, r) ↦ r` -/
 def dropP : BP 6 := .seq (movePairs 0 []) (.seq (moveTo 0 [2]) (moveTo 2 [1]))
 
@@ -202,6 +233,34 @@ theorem dropR_polyTime : PEqualNP.Library.ComputableInPolyTime
   simp [pairs] at h1 ⊢
   omega
 
+/-- `dropR_polyTime` with its step bound kept explicit. -/
+theorem dropR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × List Bool => encodeNat p.1 ++ p.2) (fun r : List Bool => r) (fun p => p.2) (fun n => 10 * n + 20) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ dropP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 20) (fun p => ?_)
+  have h1 := movePairs_run (0 : Fin 6) [] (by simp) (by simp) (Nat.bits p.1) p.2 none
+    (mk (pairs (Nat.bits p.1) ++ false :: p.2) [] [] [] [] []) (by simp [mk])
+  have e1 : (fun k => if k = (0 : Fin 6) then p.2 else if k ∈ ([] : List (Fin 6)) then
+      pairs (Nat.bits p.1).reverse ++ mk (pairs (Nat.bits p.1) ++ false :: p.2) [] [] [] [] [] k
+      else mk (pairs (Nat.bits p.1) ++ false :: p.2) [] [] [] [] [] k) = mk p.2 [] [] [] [] [] := by
+    funext k; fin_cases k <;> simp [mk]
+  rw [e1] at h1
+  have h2 := moveTo_run (0 : Fin 6) [2] (by simp) (by simp) none (mk p.2 [] [] [] [] [])
+  have e2 : moveToS (0 : Fin 6) [2] (mk p.2 [] [] [] [] []) = mk [] [] p.2.reverse [] [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e2] at h2
+  have h3 := moveTo_run (2 : Fin 6) [1] (by simp) (by simp) none (mk [] [] p.2.reverse [] [] [])
+  have e3 : moveToS (2 : Fin 6) [1] (mk [] [] p.2.reverse [] [] []) = mk [] p.2 [] [] [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e3] at h3
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+  rw [enc_split]
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 h3)⟩
+  simp [mk]
+  have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+  simp [pairs] at h1 ⊢
+  omega
+
 /-- `r ↦ (k, r)` -/
 def pushP (k : ℕ) : BP 6 := .seq (moveTo 0 [2]) (.seq (moveTo 2 [1]) (.blk (pushL 1 (encodeNat k).reverse .done)))
 
@@ -209,6 +268,30 @@ theorem pushR_polyTime (k : ℕ) : PEqualNP.Library.ComputableInPolyTime
     (fun r : List Bool => r) (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun r => (k, r)) := by
   refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (pushP k) 0 1 none
     (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 10) (fun r => ?_)
+  have h1 := moveTo_run (0 : Fin 6) [2] (by simp) (by simp) none (mk r [] [] [] [] [])
+  have e1 : moveToS (0 : Fin 6) [2] (mk r [] [] [] [] []) = mk [] [] r.reverse [] [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e1] at h1
+  have h2 := moveTo_run (2 : Fin 6) [1] (by simp) (by simp) none (mk [] [] r.reverse [] [] [])
+  have e2 : moveToS (2 : Fin 6) [1] (mk [] [] r.reverse [] [] []) = mk [] r [] [] [] [] := by
+    funext k; fin_cases k <;> simp [moveToS, mk]
+  rw [e2] at h2
+  have h3 := Run.blk (pushL 1 (encodeNat k).reverse .done) (none, mk [] r [] [] [] [])
+  rw [run_pushL] at h3
+  have e3 : Blk.run (Blk.done : BB 6) ((none : Option Bool), Function.update (mk [] r [] [] [] []) 1 ((encodeNat k).reverse.reverse ++ mk [] r [] [] [] [] 1)) =
+      (none, mk [] (encodeNat k ++ r) [] [] [] []) := by
+    simp only [Blk.run]; congr 1; funext j; fin_cases j <;> simp [mk, Function.update_apply]
+  rw [e3] at h3
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1]
+  refine ⟨_, ?_, Run.seq h1 (Run.seq h2 h3)⟩
+  simp [mk]
+  omega
+
+/-- `pushR_polyTime` with its step bound kept explicit. -/
+theorem pushR_time (k : ℕ) : PEqualNP.Library.ComputableInTime
+    (fun r : List Bool => r) (fun q : ℕ × List Bool => encodeNat q.1 ++ q.2) (fun r => (k, r)) (fun n => 10 * n + 10) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ (pushP k) 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 10) (fun r => ?_)
   have h1 := moveTo_run (0 : Fin 6) [2] (by simp) (by simp) none (mk r [] [] [] [] [])
   have e1 : moveToS (0 : Fin 6) [2] (mk r [] [] [] [] []) = mk [] [] r.reverse [] [] [] := by
     funext k; fin_cases k <;> simp [moveToS, mk]
@@ -306,6 +389,24 @@ theorem rotR_polyTime : PEqualNP.Library.ComputableInPolyTime
   simp [pairs] at h1 h2 h3
   omega
 
+/-- `rotR_polyTime` with its step bound kept explicit. -/
+theorem rotR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ encodeNat p.2.2.1 ++ p.2.2.2)
+    (fun q : ℕ × ℕ × ℕ × List Bool => encodeNat q.1 ++ encodeNat q.2.1 ++ encodeNat q.2.2.1 ++ q.2.2.2)
+    (fun p => (p.2.1, p.2.2.1, p.1, p.2.2.2)) (fun n => 10 * n + 40) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ rotP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 40) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := rotP_run (Nat.bits p.1) (Nat.bits p.2.1) (Nat.bits p.2.2.1) p.2.2.2
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, List.append_assoc]
+  rw [enc_split, enc_split, enc_split, enc_split, enc_split, enc_split]
+  refine ⟨_, ?_, hr⟩
+  simp [encodeNat]
+  have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+  have h2 : (pairs (Nat.bits p.2.1)).length = 2 * (Nat.bits p.2.1).length := length_pairs _
+  have h3 : (pairs (Nat.bits p.2.2.1)).length = 2 * (Nat.bits p.2.2.1).length := length_pairs _
+  simp [pairs] at h1 h2 h3
+  omega
+
 def overP : BP 6 :=
   (.seq (.blk (TMC.B.pushC 2 false .done : BB 6)) (.seq (movePairs 0 [2]) (.seq (.blk (TMC.B.pushC 3 false (TMC.B.pushC 4 false .done) : BB 6)) (.seq (movePairs 0 [3, 4]) (.seq (moveTo 0 [5]) (.seq (moveTo 5 [1]) (.seq (.blk (TMC.B.pushC 1 false .done : BB 6)) (.seq (movePairs 4 [1]) (.seq (.blk (TMC.B.pushC 1 false .done : BB 6)) (.seq (movePairs 2 [1]) (.seq (.blk (TMC.B.pushC 1 false .done : BB 6)) (movePairs 3 [1]))))))))))))
 
@@ -373,6 +474,23 @@ theorem overR_polyTime : PEqualNP.Library.ComputableInPolyTime
     (fun p => (p.2.1, p.1, p.2.1, p.2.2)) := by
   refine computableInPolyTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ overP 0 1 none
     (Equiv.refl _) (Equiv.refl _) (Polynomial.C 10 * Polynomial.X + Polynomial.C 40) (fun p => ?_)
+  obtain ⟨t, ht, hr⟩ := overP_run (Nat.bits p.1) (Nat.bits p.2.1) p.2.2
+  simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, List.append_assoc]
+  simp only [enc_split]
+  refine ⟨_, ?_, hr⟩
+  simp [encodeNat]
+  have h1 : (pairs (Nat.bits p.1)).length = 2 * (Nat.bits p.1).length := length_pairs _
+  have h2 : (pairs (Nat.bits p.2.1)).length = 2 * (Nat.bits p.2.1).length := length_pairs _
+  simp [pairs] at h1 h2
+  omega
+
+/-- `overR_polyTime` with its step bound kept explicit. -/
+theorem overR_time : PEqualNP.Library.ComputableInTime
+    (fun p : ℕ × ℕ × List Bool => encodeNat p.1 ++ encodeNat p.2.1 ++ p.2.2)
+    (fun q : ℕ × ℕ × ℕ × List Bool => encodeNat q.1 ++ encodeNat q.2.1 ++ encodeNat q.2.2.1 ++ q.2.2.2)
+    (fun p => (p.2.1, p.1, p.2.1, p.2.2)) (fun n => 10 * n + 40) := by
+  refine computableInTime (Γ := fun _ : Fin 6 => Bool) (σ := Option Bool) _ _ _ overP 0 1 none
+    (Equiv.refl _) (Equiv.refl _) (fun n => 10 * n + 40) (fun p => ?_)
   obtain ⟨t, ht, hr⟩ := overP_run (Nat.bits p.1) (Nat.bits p.2.1) p.2.2
   simp only [Equiv.refl_symm, Equiv.coe_refl, List.map_id, initS_mk, initS_mk1, List.append_assoc]
   simp only [enc_split]
